@@ -6,6 +6,7 @@ use crate::devices::CaptureConfig;
 use crate::dialogs::{self, Pick};
 use crate::i18n::{tr, trf};
 use crate::icons::{icon_button, icon_toggle, RED};
+use crate::quality::{Encoding, Quality};
 use crate::recorder::{self, Finalized};
 use crate::settings::Settings;
 use crate::ui;
@@ -30,7 +31,7 @@ pub enum Action {
     OpenEditor(PathBuf),
 }
 
-/// Where temporary recordings go. `/tmp` is usually RAM (tmpfs) and a 4 h tape is ~12 GB.
+/// Where temporary recordings go. `/tmp` is usually RAM (tmpfs) and a 4 h recording is ~12 GB.
 pub fn temp_dir() -> PathBuf {
     // In a Flatpak /var/tmp is private to the app: the user could not find the recording.
     if std::env::var_os("FLATPAK_ID").is_some() {
@@ -66,6 +67,9 @@ pub struct CaptureView {
     error: Option<String>,
     pick: Option<Pick>,
     pub quit_requested: bool,
+    /// size on disk of the recording so far (all its segments), refreshed twice a second
+    size_bytes: u64,
+    size_polled: Instant,
     repaint: Arc<dyn Fn() + Send + Sync>,
     finalizing: Option<Receiver<Finalized>>,
     /// Tests only: ffmpeg input arguments standing in for the capture card.
@@ -96,6 +100,8 @@ impl CaptureView {
             error: None,
             pick: None,
             quit_requested: false,
+            size_bytes: 0,
+            size_polled: Instant::now(),
             repaint,
             finalizing: None,
             #[cfg(test)]
@@ -106,13 +112,20 @@ impl CaptureView {
     fn run_capture(&mut self, cfg: &CaptureConfig, out: Option<&Path>, max_s: Option<u64>) -> Result<(), String> {
         #[cfg(test)]
         if let Some(inputs) = self.test_inputs.clone() {
-            return self.capture.as_mut().ok_or("no capture")?.run_with_inputs(inputs, out, max_s);
+            return self.capture.as_mut().ok_or("no capture")?.run_with_inputs(inputs, out, max_s, &cfg.encoding);
         }
         self.capture.as_mut().ok_or_else(|| "no capture".to_string())?.run(cfg, out, max_s)
     }
 
     fn cfg(settings: &Settings) -> CaptureConfig {
-        CaptureConfig { video: settings.video.clone(), audio: settings.audio.clone(), standard: settings.standard.clone() }
+        // Settings never save unreadable custom options, so falling back to High here is only a safety net
+        let encoding = Encoding::from_settings(Quality::from_key(&settings.quality), &settings.custom_args).unwrap_or_default();
+        CaptureConfig {
+            video: settings.video.clone(),
+            audio: settings.audio.clone(),
+            standard: settings.standard.clone(),
+            encoding,
+        }
     }
 
     // ------------------------------------------------------------------ control
@@ -133,7 +146,7 @@ impl CaptureView {
         if let Some(p) = &self.custom_path {
             return p.clone();
         }
-        let name = chrono::Local::now().format(tr("tape-%Y%m%d-%H%M%S.mp4")).to_string();
+        let name = chrono::Local::now().format("recwind-%Y%m%d-%H%M%S.mp4").to_string();
         temp_dir().join(name)
     }
 
@@ -158,6 +171,7 @@ impl CaptureView {
         self.final_path = path;
         self.segments.clear();
         self.acc = Duration::ZERO;
+        self.size_bytes = 0;
     }
 
     fn record_segment(&mut self, settings: &Settings) {
@@ -174,7 +188,8 @@ impl CaptureView {
         if let Err(e) = self.run_capture(&cfg, Some(&seg), Some(remaining)) {
             self.error = Some(e);
         }
-        self.status = trf("Recording to {path}", &[("path", self.final_path.display().to_string())]);
+        // the file name is already in the destination box, so the status just says what is happening
+        self.status = tr("Recording…").to_string();
     }
 
     fn end_segment(&mut self) {
@@ -231,6 +246,7 @@ impl CaptureView {
             Finalized::Failed(e) => e,
         };
         self.segments.clear();
+        self.size_bytes = std::fs::metadata(&self.final_path).map(|m| m.len()).unwrap_or(self.size_bytes);
         self.restart_preview(settings);
         self.status = msg;
     }
@@ -311,6 +327,10 @@ impl CaptureView {
         if self.state == RecState::Recording {
             ctx.request_repaint_after(Duration::from_millis(250)); // keeps the clock moving
         }
+        if self.state != RecState::Idle && self.size_polled.elapsed() >= Duration::from_millis(500) {
+            self.size_polled = Instant::now();
+            self.size_bytes = self.segments.iter().filter_map(|s| std::fs::metadata(s).ok()).map(|m| m.len()).sum();
+        }
         self.handle_keys(ctx, settings)
     }
 
@@ -374,6 +394,16 @@ impl CaptureView {
                     t = t.color(RED);
                 }
                 ui.label(t);
+                if self.size_bytes > 0 {
+                    // how big the file is getting: it grows while recording and stays as the final size afterwards
+                    ui.label(
+                        RichText::new(ui::format_size(self.size_bytes))
+                            .monospace()
+                            .size(16.0)
+                            .color(ui.visuals().text_color().gamma_multiply(0.8)),
+                    )
+                    .on_hover_text(tr("Size of the recording"));
+                }
                 ui.add_enabled(idle, egui::DragValue::new(&mut self.max_min).range(1..=600).suffix(" min"))
                     .on_hover_text(tr("Maximum duration of the recording"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -402,7 +432,7 @@ impl CaptureView {
                 );
                 if icon_button(ui, "file", 22.0, None, idle, tr("Choose the destination file…")).clicked() {
                     let dir = self.custom_path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).or_else(dirs::video_dir);
-                    self.pick = Some(dialogs::save_file(dir, "tape.mp4".into(), ("MP4", &["mp4"]), repaint_fn(&ctx)));
+                    self.pick = Some(dialogs::save_file(dir, "recwind.mp4".into(), ("MP4", &["mp4"]), repaint_fn(&ctx)));
                 }
                 if icon_button(ui, "clock", 22.0, None, idle, tr("Use a temporary file")).clicked() {
                     self.custom_path = None;
@@ -546,10 +576,29 @@ pub fn repaint_fn(ctx: &Context) -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(move || ctx.request_repaint())
 }
 
+#[cfg(feature = "screenshot")]
+impl CaptureView {
+    /// Dev only: look as if a recording were in progress (a sparse 245 MB file, 1 min 23 s in).
+    pub fn demo_recording(&mut self) {
+        let path = temp_dir().join("recwind-demo-20261121-153000.mp4");
+        let seg = recorder::segment_path(&path, 1);
+        if let Ok(f) = std::fs::File::create(&seg) {
+            let _ = f.set_len(257_212_416); // sparse: takes no disk space
+        }
+        self.path_text = path.display().to_string();
+        self.final_path = path;
+        self.segments = vec![seg];
+        self.acc = Duration::from_secs(83);
+        self.seg_start = Some(Instant::now());
+        self.state = RecState::Recording;
+        self.status = tr("Recording…").to_string();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{need_ffmpeg, stream_duration, temp_dir as test_dir};
+    use crate::testutil::{max_audio_gap, need_ffmpeg, stream_duration, temp_dir as test_dir};
 
     fn fake_inputs() -> Vec<String> {
         [
@@ -569,12 +618,23 @@ mod tests {
     }
 
     fn settings() -> Settings {
-        Settings { video: "x".into(), audio: "y".into(), standard: "PAL".into(), language: "en".into() }
+        Settings { video: "x".into(), audio: "y".into(), standard: "PAL".into(), language: "en".into(), ..Settings::default() }
     }
 
     fn wait_ms(ctx: &Context, v: &mut CaptureView, s: &Settings, ms: u64) {
         let end = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < end {
+            v.tick(ctx, s, None);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Keep ticking until `done` is true, or fail after `secs`. Waiting for the thing itself, not for a
+    /// fixed time, keeps these tests steady when the machine is busy running the rest of the suite.
+    fn wait_for(ctx: &Context, v: &mut CaptureView, s: &Settings, secs: u64, what: &str, done: impl Fn(&CaptureView) -> bool) {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while !done(v) {
+            assert!(Instant::now() < end, "timed out waiting for {what} (status: {})", v.status);
             v.tick(ctx, s, None);
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -588,12 +648,15 @@ mod tests {
         let s = settings();
         let mut v = CaptureView::new(&ctx, None);
         v.test_inputs = Some(fake_inputs());
-        v.custom_path = Some(d.join("tape.mp4"));
+        v.custom_path = Some(d.join("recwind.mp4"));
 
         assert_eq!(v.state, RecState::Idle);
         assert!(v.start_or_resume(&s).is_none());
         assert_eq!(v.state, RecState::Recording);
+        assert_eq!(v.size_bytes, 0, "nothing is shown before the first poll");
         wait_ms(&ctx, &mut v, &s, 2500);
+        wait_for(&ctx, &mut v, &s, 20, "the size to grow while recording", |v| v.size_bytes > 10_000);
+        let first = v.size_bytes;
         v.pause(&s);
         assert_eq!(v.state, RecState::Paused);
         assert!(v.elapsed() >= Duration::from_secs(2) && v.elapsed() < Duration::from_secs(4), "elapsed {:?}", v.elapsed());
@@ -601,6 +664,7 @@ mod tests {
         assert!(v.start_or_resume(&s).is_none(), "resume");
         assert_eq!(v.state, RecState::Recording);
         wait_ms(&ctx, &mut v, &s, 2500);
+        wait_for(&ctx, &mut v, &s, 20, "the size to keep growing after a pause", |v| v.size_bytes > first);
         v.stop(&s);
         assert_eq!(v.state, RecState::Finalizing);
         let end = Instant::now() + Duration::from_secs(20);
@@ -609,12 +673,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(v.state, RecState::Idle, "status: {}", v.status);
-        let file = d.join("tape.mp4");
+        let file = d.join("recwind.mp4");
         assert!(file.exists(), "status: {}", v.status);
         assert_eq!(v.last_file.as_deref(), Some(file.as_path()));
         let left: Vec<_> =
             std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
-        assert_eq!(left, ["tape.mp4"], "the segments should be gone");
+        assert_eq!(left, ["recwind.mp4"], "the segments should be gone");
+        assert_eq!(v.size_bytes, std::fs::metadata(&file).unwrap().len(), "the size shown ends as the final file size");
+        // the join in the middle must not leave a hole in the audio (the pause itself costs ~0.1 s)
+        let gap = max_audio_gap(&file);
+        assert!(gap < 0.4, "there is a {gap:.2} s gap in the audio");
         let (vd, ad) = (stream_duration(&file, "v"), stream_duration(&file, "a"));
         // The last segment ends with video ~0.6-1 s longer than audio (ffmpeg drops its audio buffer on
         // stop); that only affects the very end of the file, not the join in the middle.

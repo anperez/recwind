@@ -7,12 +7,13 @@
   <name>Recwind</name>
   <summary>Capture analog video and cut it into clips</summary>
   <description>
-    <p>Recwind digitizes analog video, such as VHS tapes, through a USB capture card. You can watch and
-    hear the tape while it records, pause and resume, and then cut the recording into named clips
+    <p>Recwind captures video from a USB capture card, for example to digitize VHS tapes. You can watch and
+    hear the video while it records, pause and resume, and then cut the recording into named clips
     with a QuickTime-style timeline and export them.</p>
     <ul>
       <li>Live video and audio preview while recording</li>
-      <li>Record, pause and stop, with a single file as the result</li>
+      <li>Record, pause and stop, with a single file as the result and its size shown live</li>
+      <li>Quality profiles from archival to small files, or your own ffmpeg options</li>
       <li>Frame-exact cuts: trim, split, delete, rename and export clips</li>
       <li>English and Spanish interface</li>
     </ul>

@@ -1,10 +1,49 @@
 //! Shared look and building blocks: the style, buttons, dialogs and tabs, so every screen is consistent.
 
+use crate::i18n::tr;
 use crate::icons::icon_image;
+use crate::quality::Quality;
 use eframe::egui::{
     self, Align, Color32, Context, CornerRadius, FontFamily, FontId, Frame, Id, Key, Layout, Margin, Response, RichText,
     TextStyle, Ui, Vec2,
 };
+
+/// The name of a quality profile.
+pub fn quality_label(q: Quality) -> &'static str {
+    match q {
+        Quality::High => tr("High"),
+        Quality::Medium => tr("Medium"),
+        Quality::Low => tr("Low"),
+        Quality::Custom => tr("Custom"),
+    }
+}
+
+/// One line saying what a quality profile is for. The sizes are measured on real captures.
+pub fn quality_hint(q: Quality) -> &'static str {
+    match q {
+        Quality::High => tr("Best quality, large files. For archiving."),
+        Quality::Medium => tr("Very good quality, about half the size of High."),
+        Quality::Low => tr("Small files, about a quarter of High or less. Softens the noise a little."),
+        Quality::Custom => tr("Your own ffmpeg encoding options."),
+    }
+}
+
+/// A file size for people: `812 KB`, `245.3 MB`, `1.25 GB`.
+pub fn format_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KB {
+        format!("{bytes} B")
+    } else if b < KB * KB {
+        format!("{:.0} KB", b / KB)
+    } else if b < KB * KB * 100.0 {
+        format!("{:.1} MB", b / (KB * KB))
+    } else if b < KB * KB * KB {
+        format!("{:.0} MB", b / (KB * KB))
+    } else {
+        format!("{:.2} GB", b / (KB * KB * KB))
+    }
+}
 
 /// The colour of the main action of a screen.
 pub const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xed);
@@ -227,5 +266,16 @@ mod tests {
         let mut bar = SmoothBar::default();
         assert_eq!(bar.step(0.0, 1.0 / 60.0), 0.0);
         assert!(!bar.moving(0.0));
+    }
+
+    #[test]
+    fn sizes_read_naturally() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(900), "900 B");
+        assert_eq!(format_size(812 * 1024), "812 KB");
+        assert_eq!(format_size(257_212_416), "245 MB");
+        assert_eq!(format_size(30 * 1024 * 1024 + 300_000), "30.3 MB");
+        assert_eq!(format_size(1_342_177_280), "1.25 GB");
+        assert_eq!(format_size(13 * 1024 * 1024 * 1024), "13.00 GB");
     }
 }

@@ -1,17 +1,18 @@
 # Recwind
 
-A small, focused app to digitize analog video (VHS tapes and the like) through a USB capture card.
-It does one thing well: **capture a tape while you watch it, then cut it into clips and export them.**
+A small, focused app to capture video from a USB capture card (digitizing VHS tapes, camcorders,
+consoles, any analog or HDMI source). It does one thing well: **capture while you watch, then cut the
+recording into clips and export them.**
 
 - Live video and audio preview while recording
-- Record / pause / stop, with one clean file as the result
+- Record / pause / stop, with one clean file as the result, and its size shown live while it grows
+- Quality profiles (High, Medium, Low) from archival to small files, or your own ffmpeg options
 - A QuickTime-style editor: trim, split, delete, rename clips and export them
 - English and Spanish interface (follows your system language by default)
 
 Recwind is a single native binary (Rust, [egui](https://github.com/emilk/egui)) around `ffmpeg`, which
-does all the heavy lifting. The capture parameters are the ones from [`vcr-recorder.sh`](vcr-recorder.sh):
-PAL, `yadif` deinterlacing, H.264 (`libx264`, CRF 16), AAC 192k and fragmented MP4, so a power cut does
-not destroy the recording.
+does all the heavy lifting. Recordings are deinterlaced (`yadif`), encoded as H.264 (`libx264`) and AAC, and
+written as a fragmented MP4 with 1 s fragments, so a power cut loses at most a second.
 
 ## Install
 
@@ -45,25 +46,27 @@ ALSA development files to link the audio:
 sudo apt install libasound2-dev pkg-config ffmpeg      # Debian / Ubuntu
 sudo dnf install alsa-lib-devel pkgconf ffmpeg         # Fedora (ffmpeg from RPM Fusion)
 cargo run --release                  # capture window
-cargo run --release -- tape.mp4      # open a video directly in the editor
+cargo run --release -- video.mp4     # open a video directly in the editor
 ```
 
 The window system (Wayland, X11) and OpenGL are loaded at run time, so no other development files are
 needed. The release binary is about 12 MB.
 
-## Capturing a tape
+## Capturing
 
 1. **First run:** a settings dialog opens. Choose your capture card as the **video input**, its
-   **audio input**, and the **tape standard** (PAL or NTSC). This is saved, so you only do it once. It
-   can be changed later in *File > Capture settings…*.
+   **audio input**, the **video standard** (PAL or NTSC) and the **quality** (see below). This is saved, so
+   you only do it once. It can be changed later in *File > Capture settings…*.
    Pick the right entry: virtual cameras such as OBS also show up in the video list.
 2. You should see the live picture straight away, and hear the audio unless you muted it with the
    speaker button.
-3. **Destination.** By default each recording goes to a new temporary file in `/var/tmp` (disk-backed;
-   `/tmp` is often RAM and a 4-hour tape is around 12 GB). In the Flatpak it is `~/Videos/Recwind`. Use
+3. **Destination.** By default each recording goes to a new file named `recwind-<date>-<time>.mp4` in
+   `/var/tmp` (disk-backed; `/tmp` is often RAM and a 4-hour recording can be around 12 GB at High
+   quality). In the Flatpak it is `~/Videos/Recwind`. Use
    the file button to pick your own destination, or the clock button to go back to a temporary file. The
    folder button opens the destination folder in your file manager.
-4. Press **Record**. Use **Pause** and **Resume** freely, then **Stop** when the tape is done.
+4. Press **Record**. Use **Pause** and **Resume** freely, then **Stop** when you are done. Next to the clock
+   you see the **size of the file** as it grows.
 5. The **maximum duration** box (default 240 min) stops the recording automatically.
 6. When you stop, the film-strip button opens the recording in the editor.
 
@@ -74,6 +77,31 @@ needed. The release binary is about 12 MB.
 | `S` | Stop |
 | `Ctrl+O` | Open a video in the editor |
 | `Ctrl+,` | Capture settings |
+
+### Quality
+
+The quality profile decides how big the recording is. The sizes are relative to High, measured by encoding a
+real capture; they depend on the picture, so treat them as a guide.
+
+| Profile | Encoding | Size |
+|---|---|---|
+| **High** | CRF 16, audio 192 kbps. For archiving. | 100% |
+| **Medium** | CRF 20, audio 160 kbps. Very good quality. | about half |
+| **Low** | CRF 24 with a light noise filter, audio 128 kbps. | about a quarter, or less |
+| **Custom** | The ffmpeg encoding options you write. | |
+
+Analog video is noisy, and noise is the most expensive thing to encode: that is why Low, which softens it a
+little, is so much smaller. All the profiles use the `veryfast` preset: in the measurements a slower preset
+was not smaller at the same quality, and it would use more CPU while recording. They all encode at 14 times
+real time or faster.
+
+For **Custom**, write ffmpeg output options such as `-c:v libx264 -crf 18 -preset veryfast -pix_fmt yuv420p
+-c:a aac -b:a 160k`; *Start from High* fills in the High profile as a starting point. Quotes work as in a
+shell. Deinterlacing is always applied, so do not use `-vf`, and the file is always a fragmented MP4 (the
+app adds those flags after yours). The options are checked before they can be saved.
+
+The same profile is offered when you export (and you can change it there). Exporting re-encodes, so a Low
+export from a High recording gives you a small copy and keeps the original.
 
 ### How pausing works
 
@@ -88,14 +116,14 @@ If something goes wrong while joining, the `.partN.mp4` files are kept next to t
 ## Editing and exporting
 
 Open the editor from the capture window, with *File > Open for editing…*, or from the command line
-(`recwind tape.mp4`). Your original file is never modified.
+(`recwind video.mp4`). Your original file is never modified.
 
 The video starts as one clip covering everything. Work on the timeline at the bottom:
 
 - **Move:** click or drag in the timeline. Playback skips the parts you deleted, so you can preview
   the result.
 - **Trim:** drag the yellow edges of the selected clip, or move the playhead and use *Start here* /
-  *End here* for frame-level precision on long tapes.
+  *End here* for frame-level precision on long recordings.
 - **Split:** cut the clip at the playhead.
 - **Delete** the selected clip, or **keep only** the selected clip.
 - **Rename:** double-click a clip. The name is shown on the clip and used when exporting.
@@ -126,9 +154,9 @@ export. Two modes:
   `<source>-03.mp4`. Repeated names get a suffix, and characters that are not valid in file names are
   replaced.
 
-Clips are always re-encoded, with the same quality as the capture (CRF 16). The cuts are frame-exact and
-audio/video sync is preserved. Re-encoding is typically many times faster than real time, so a long tape
-exports in minutes. There is deliberately no "copy without re-encoding" option: a stream copy can only cut
+Clips are always re-encoded, with the quality profile you choose in the dialog (the one from the settings
+by default). The cuts are frame-exact and audio/video sync is preserved. Re-encoding is typically many
+times faster than real time, so a long recording exports in minutes. There is deliberately no "copy without re-encoding" option: a stream copy can only cut
 on keyframes, and the capture has one only about every 10 seconds, so the cut points would move.
 
 ## Language

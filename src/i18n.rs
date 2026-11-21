@@ -114,6 +114,7 @@ mod tests {
         ("export.rs", include_str!("export.rs")),
         ("recorder.rs", include_str!("recorder.rs")),
         ("timeline.rs", include_str!("timeline.rs")),
+        ("ui.rs", include_str!("ui.rs")),
     ];
 
     /// Read a Rust string literal starting at `s[0] == '"'`; returns (unescaped text, bytes used).

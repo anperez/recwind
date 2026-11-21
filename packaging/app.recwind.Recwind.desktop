@@ -8,6 +8,6 @@ Exec=recwind %f
 Icon=app.recwind.Recwind
 Terminal=false
 Categories=AudioVideo;Video;Recorder;
-Keywords=capture;vhs;tape;video;digitize;
+Keywords=capture;video;record;vhs;analog;digitize;
 MimeType=video/mp4;video/x-matroska;video/quicktime;
 StartupWMClass=app.recwind.Recwind

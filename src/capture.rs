@@ -1,4 +1,5 @@
-//! Capture engine: one ffmpeg process with the same parameters as `vcr-recorder.sh`.
+//! Capture engine: one ffmpeg process that records (deinterlaced, encoded with the chosen quality profile)
+//! and sends a preview.
 //!
 //! ffmpeg records the MP4 (fragmented H.264/AAC) and sends a low-resolution video preview
 //! (rawvideo RGB) over local TCP. The monitoring audio does NOT come from that process: with the
@@ -9,6 +10,7 @@ use crate::audio::Shared as AudioShared;
 use crate::devices::{audio_input_args, input_args, CaptureConfig};
 use crate::ffmpeg::find_ffmpeg;
 use crate::i18n::tr;
+use crate::quality::{Encoding, CAPTURE_FRAG_DURATION, CAPTURE_MOVFLAGS};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -86,6 +88,35 @@ impl Proc {
     }
 }
 
+/// The ffmpeg arguments: record to `out` (if given) with `enc`, and always send the preview to `port`.
+pub fn build_args(inputs: Vec<String>, out: Option<&Path>, max_s: Option<u64>, enc: &Encoding, port: u16) -> Vec<String> {
+    let pv = format!("fps={PV_FPS},scale={PV_W}:{PV_H},format=rgb24[pvo]");
+    // The recording's own filter (if the profile has one) only touches the recording, not the preview.
+    let graph = match (out.is_some(), &enc.filter) {
+        (true, Some(f)) => format!("[0:v]yadif,split=2[r0][pvi];[r0]{f}[rec];[pvi]{pv}"),
+        (true, None) => format!("[0:v]yadif,split=2[rec][pvi];[pvi]{pv}"),
+        (false, _) => format!("[0:v]yadif,{pv}"),
+    };
+    let tlim: Vec<String> = max_s.map(|s| vec!["-t".to_string(), s.to_string()]).unwrap_or_default();
+
+    let mut args: Vec<String> = ["-hide_banner", "-nostats", "-loglevel", "warning", "-y"].map(String::from).to_vec();
+    args.extend(inputs);
+    args.extend(["-filter_complex".to_string(), graph]);
+    if let Some(out) = out {
+        args.extend(["-map", "[rec]", "-map", "1:a"].map(String::from));
+        args.extend(enc.args.iter().cloned());
+        // after the user's options, so it always wins: a recording must survive a power cut
+        args.extend(["-movflags".to_string(), CAPTURE_MOVFLAGS.to_string()]);
+        args.extend(["-frag_duration".to_string(), CAPTURE_FRAG_DURATION.to_string()]);
+        args.extend(tlim.clone());
+        args.push(out.display().to_string());
+    }
+    args.extend(["-map", "[pvo]"].map(String::from));
+    args.extend(tlim);
+    args.extend(["-f".to_string(), "rawvideo".to_string(), format!("tcp://127.0.0.1:{port}")]);
+    args
+}
+
 pub struct Capture {
     ffmpeg: Option<std::path::PathBuf>,
     port: u16,
@@ -127,26 +158,22 @@ impl Capture {
     pub fn run(&mut self, cfg: &CaptureConfig, out: Option<&Path>, max_s: Option<u64>) -> Result<(), String> {
         let inputs = input_args(cfg)?;
         self.ensure_monitor(cfg);
-        self.run_with_inputs(inputs, out, max_s)
+        self.run_with_inputs(inputs, out, max_s, &cfg.encoding)
     }
 
     /// Like `run`, with the ffmpeg input arguments given (input 0 = video, input 1 = audio).
-    pub fn run_with_inputs(&mut self, inputs: Vec<String>, out: Option<&Path>, max_s: Option<u64>) -> Result<(), String> {
+    pub fn run_with_inputs(
+        &mut self,
+        inputs: Vec<String>,
+        out: Option<&Path>,
+        max_s: Option<u64>,
+        enc: &Encoding,
+    ) -> Result<(), String> {
         self.stop();
         let ffmpeg = self.ffmpeg.clone().ok_or_else(|| tr("ffmpeg was not found in PATH").to_string())?;
-        let pv = format!("fps={PV_FPS},scale={PV_W}:{PV_H},format=rgb24[pvo]");
-        let graph = if out.is_some() { format!("[0:v]yadif,split=2[rec][pvi];[pvi]{pv}") } else { format!("[0:v]yadif,{pv}") };
-        let tlim: Vec<String> = max_s.map(|s| vec!["-t".to_string(), s.to_string()]).unwrap_or_default();
-
+        let args = build_args(inputs, out, max_s, enc, self.port);
         let mut cmd = Command::new(ffmpeg);
-        cmd.args(["-hide_banner", "-nostats", "-loglevel", "warning", "-y"]).args(inputs).args(["-filter_complex", &graph]);
-        if let Some(out) = out {
-            cmd.args(["-map", "[rec]", "-map", "1:a", "-c:v", "libx264", "-crf", "16", "-preset", "veryfast"])
-                .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+frag_keyframe+empty_moov"])
-                .args(&tlim)
-                .arg(out);
-        }
-        cmd.args(["-map", "[pvo]"]).args(&tlim).args(["-f", "rawvideo"]).arg(format!("tcp://127.0.0.1:{}", self.port));
+        cmd.args(args);
         self.proc = Some(spawn_logged(cmd).map_err(|e| e.to_string())?);
         Ok(())
     }
@@ -271,7 +298,7 @@ mod tests {
     fn preview_delivers_frames() {
         need_ffmpeg!();
         let mut c = Capture::new(noop(), None).unwrap();
-        c.run_with_inputs(fake_inputs(), None, None).unwrap();
+        c.run_with_inputs(fake_inputs(), None, None, &Encoding::default()).unwrap();
         let n = count_frames(&c, 2500);
         c.stop();
         assert!(n >= 8, "only {n} preview frames in 2.5 s");
@@ -283,7 +310,7 @@ mod tests {
         let d = temp_dir("rec");
         let out = d.join("tape.part1.mp4");
         let mut c = Capture::new(noop(), None).unwrap();
-        c.run_with_inputs(fake_inputs(), Some(&out), None).unwrap();
+        c.run_with_inputs(fake_inputs(), Some(&out), None, &Encoding::default()).unwrap();
         let n = count_frames(&c, 4000);
         assert!(c.poll_exit().is_none());
         c.stop(); // graceful: the MP4 must be finalized
@@ -299,7 +326,7 @@ mod tests {
         let d = temp_dir("limit");
         let out = d.join("lim.mp4");
         let mut c = Capture::new(noop(), None).unwrap();
-        c.run_with_inputs(fake_inputs(), Some(&out), Some(2)).unwrap();
+        c.run_with_inputs(fake_inputs(), Some(&out), Some(2), &Encoding::default()).unwrap();
         let mut exit = None;
         for _ in 0..80 {
             exit = c.poll_exit();
@@ -320,7 +347,7 @@ mod tests {
         need_ffmpeg!();
         let mut c = Capture::new(noop(), None).unwrap();
         let bad = ["-f", "v4l2", "-i", "/dev/does-not-exist", "-f", "lavfi", "-i", "anullsrc"].map(String::from).to_vec();
-        c.run_with_inputs(bad, None, None).unwrap();
+        c.run_with_inputs(bad, None, None, &Encoding::default()).unwrap();
         let mut exit = None;
         for _ in 0..50 {
             exit = c.poll_exit();
@@ -349,7 +376,7 @@ mod tests {
             .find(|d| d.label.contains("Capture") || d.value.contains("Elgato"))
             .expect("capture audio not found");
         println!("video: {}  audio: {}", video.label, audio.label);
-        let cfg = CaptureConfig { video: video.value, audio: audio.value, standard: "PAL".into() };
+        let cfg = CaptureConfig { video: video.value, audio: audio.value, standard: "PAL".into(), ..Default::default() };
 
         let out = crate::audio::AudioOut::new().expect("audio output");
         println!("audio output rate: {} Hz", out.rate);
@@ -393,6 +420,91 @@ mod tests {
         assert!(frames > 20, "preview should keep running while recording");
         assert!(v > 3.0, "recording too short: {v}");
         assert!(played as f64 > 3.0 * out.rate as f64, "the monitor should play continuously");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // ---- quality profiles
+
+    fn args_text(enc: &Encoding, out: Option<&Path>) -> String {
+        build_args(vec!["-f".into(), "lavfi".into(), "-i".into(), "x".into(), "-i".into(), "y".into()], out, None, enc, 9999)
+            .join(" ")
+    }
+
+    #[test]
+    fn the_profile_filter_only_touches_the_recording_not_the_preview() {
+        use crate::quality::Quality;
+        let out = Path::new("/o.mp4");
+        let low = args_text(&Encoding::for_profile(Quality::Low), Some(out));
+        assert!(low.contains("[0:v]yadif,split=2[r0][pvi];[r0]hqdn3d=2:1.5:3:3[rec];[pvi]fps=12"), "{low}");
+        assert!(low.contains("-map [rec] -map 1:a -c:v libx264 -crf 24"), "{low}");
+        // High has no filter: the graph is exactly what the app always used
+        let high = args_text(&Encoding::for_profile(Quality::High), Some(out));
+        assert!(high.contains("[0:v]yadif,split=2[rec][pvi];[pvi]fps=12"), "{high}");
+        // without a recording there is no filter at all, whatever the profile: the preview stays light
+        let preview = args_text(&Encoding::for_profile(Quality::Low), None);
+        assert!(!preview.contains("hqdn3d") && preview.contains("[0:v]yadif,fps=12"), "{preview}");
+    }
+
+    #[test]
+    fn custom_options_cannot_remove_the_fragmented_mp4_flags() {
+        let enc = Encoding::from_settings(crate::quality::Quality::Custom, "-c:v libx264 -crf 30 -movflags +faststart").unwrap();
+        let a = args_text(&enc, Some(Path::new("/o.mp4")));
+        // the app's flags come after the user's, so ffmpeg uses them
+        let user = a.find("-movflags +faststart").unwrap();
+        let ours = a.find("-movflags +frag_keyframe+empty_moov").unwrap();
+        assert!(ours > user, "{a}");
+        assert!(a.contains("-frag_duration 1000000"), "{a}");
+        assert!(a.ends_with("-f rawvideo tcp://127.0.0.1:9999"), "the preview output must stay last: {a}");
+    }
+
+    /// Record 4 s from the synthetic source with `enc` and return the size of the file.
+    fn record_with(enc: &Encoding, name: &str) -> (u64, std::path::PathBuf) {
+        let d = temp_dir(name);
+        let out = d.join("r.mp4");
+        let mut c = Capture::new(noop(), None).unwrap();
+        c.run_with_inputs(fake_inputs(), Some(&out), None, enc).unwrap();
+        count_frames(&c, 4000);
+        assert!(c.poll_exit().is_none());
+        c.stop();
+        (std::fs::metadata(&out).unwrap().len(), d)
+    }
+
+    #[test]
+    fn lower_quality_profiles_make_smaller_recordings() {
+        need_ffmpeg!();
+        use crate::quality::Quality;
+        let (high, d1) = record_with(&Encoding::for_profile(Quality::High), "q-high");
+        let (medium, d2) = record_with(&Encoding::for_profile(Quality::Medium), "q-medium");
+        let (low, d3) = record_with(&Encoding::for_profile(Quality::Low), "q-low");
+        println!("High {high} B, Medium {medium} B, Low {low} B");
+        assert!(medium < high * 8 / 10, "Medium ({medium}) should be clearly smaller than High ({high})");
+        assert!(low < medium * 9 / 10, "Low ({low}) should be smaller than Medium ({medium})");
+        for d in [d1, d2, d3] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn custom_options_are_really_used() {
+        need_ffmpeg!();
+        let enc = Encoding::from_settings(
+            crate::quality::Quality::Custom,
+            "-c:v libx264 -crf 35 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 64k",
+        )
+        .unwrap();
+        let (_, d) = record_with(&enc, "q-custom");
+        let probe = std::process::Command::new(crate::ffmpeg::find_ffprobe().unwrap())
+            .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name,bit_rate", "-of", "csv=p=0"])
+            .arg(d.join("r.mp4"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&probe.stdout).to_string();
+        let kbps: f64 = text.trim().split(',').nth(1).and_then(|b| b.parse::<f64>().ok()).unwrap_or(0.0) / 1000.0;
+        assert!(text.starts_with("aac"), "{text}");
+        assert!(kbps > 0.0 && kbps < 90.0, "the audio should be ~64 kbps, not the profile's 192: {text}");
+        // and it is still a fragmented MP4 (it has movie fragments)
+        let atoms = std::fs::read(d.join("r.mp4")).unwrap();
+        assert!(atoms.windows(4).any(|w| w == b"moof"), "the file is not fragmented");
         let _ = std::fs::remove_dir_all(d);
     }
 }

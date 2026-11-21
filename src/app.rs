@@ -7,6 +7,7 @@ use crate::dialogs::{self, Pick};
 use crate::editor_view::EditorView;
 use crate::i18n::{self, tr};
 use crate::icons::icon_button;
+use crate::quality::{self, Encoding, Quality};
 use crate::settings::{self, Settings};
 use crate::ui;
 use eframe::egui::{self, Context, Key, Modifiers, RichText, Ui};
@@ -107,7 +108,11 @@ impl App {
 
     fn settings_ui(&mut self, ctx: &Context) {
         let Some(d) = self.dialog.as_mut() else { return };
+        // the content scrolls on a small window, and the buttons always stay in view
+        let max_height = (ctx.content_rect().height() - 200.0).max(220.0);
         let answer = ui::dialog(ctx, "settings", tr("Capture settings"), 480.0, |ui| {
+            let mut options_ok = true;
+            egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
             ui::note(ui, tr("Choose your capture card. You only need to do this once."));
             ui.add_space(4.0);
 
@@ -128,7 +133,7 @@ impl App {
             let width = ui.available_width();
             device_combo(ui, "audio", &d.audio, &mut d.value.audio, width);
 
-            ui::section(ui, tr("Tape standard"));
+            ui::section(ui, tr("Video standard"));
             ui.horizontal(|ui| {
                 for s in ["PAL", "NTSC"] {
                     let on = d.value.standard == s;
@@ -144,6 +149,53 @@ impl App {
             });
             ui::note(ui, tr("PAL: Europe and most of the world. NTSC: North America and Japan."));
 
+            ui::section(ui, tr("Quality"));
+            ui.horizontal(|ui| {
+                for q in Quality::ALL {
+                    let on = Quality::from_key(&d.value.quality) == q;
+                    let text = RichText::new(ui::quality_label(q)).size(14.5).color(if on {
+                        egui::Color32::WHITE
+                    } else {
+                        ui.visuals().text_color()
+                    });
+                    let b = egui::Button::new(text)
+                        .fill(if on { ui::ACCENT } else { ui.visuals().widgets.inactive.weak_bg_fill })
+                        .min_size(egui::vec2(96.0, 30.0));
+                    if ui.add(b).clicked() {
+                        d.value.quality = q.key().to_string();
+                    }
+                }
+            });
+            let quality = Quality::from_key(&d.value.quality);
+            ui::note(ui, ui::quality_hint(quality));
+            if quality == Quality::Custom {
+                ui.add(
+                    egui::TextEdit::multiline(&mut d.value.custom_args)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("-c:v libx264 -crf 18 -preset veryfast -c:a aac -b:a 160k"),
+                );
+                match Encoding::from_settings(Quality::Custom, &d.value.custom_args) {
+                    Ok(_) => ui::note(
+                        ui,
+                        tr("ffmpeg options for the encoding. Deinterlacing is always applied, so do not use -vf. The file is always a fragmented MP4."),
+                    ),
+                    Err(_) => {
+                        options_ok = false;
+                        let msg = if d.value.custom_args.trim().is_empty() {
+                            tr("Write the ffmpeg options to use.")
+                        } else {
+                            tr("These options cannot be read: check the quotes.")
+                        };
+                        ui.label(RichText::new(msg).color(egui::Color32::from_rgb(0xe5, 0x48, 0x4d)).size(13.0));
+                    }
+                }
+                if ui::secondary_button(ui, tr("Start from High")).clicked() {
+                    d.value.custom_args = quality::high_as_text();
+                }
+            }
+
             ui::section(ui, tr("Language"));
             // language names are written in their own language, so they can always be found
             let shown = match d.value.language.as_str() {
@@ -157,7 +209,8 @@ impl App {
                 ui.selectable_value(&mut d.value.language, "es".to_string(), "Español");
             });
 
-            ui::button_row(ui, tr("Cancel"), tr("Save"), true)
+            });
+            ui::button_row(ui, tr("Cancel"), tr("Save"), options_ok)
         });
         if let Some(save) = answer {
             let value = d.value.clone();
@@ -289,7 +342,10 @@ impl eframe::App for App {
 
         let mut action = None;
         match (self.tab, self.editor.as_mut()) {
-            (Tab::Editor, Some(e)) => e.show(ui),
+            (Tab::Editor, Some(e)) => {
+                e.set_settings(&self.settings);
+                e.show(ui)
+            }
             _ => action = self.capture.show(ui, &self.settings),
         }
         match action {
@@ -318,6 +374,7 @@ impl App {
             Some(Step::Dialog(name)) => match name.as_str() {
                 "settings" => self.open_settings(),
                 "close" => self.dialog = None,
+                "recording" => self.capture.demo_recording(),
                 "progress" => {
                     if let Some(e) = self.editor.as_mut() {
                         e.demo_progress();
@@ -342,7 +399,7 @@ mod tests {
     use egui_kittest::Harness;
 
     fn harness() -> Harness<'static, Option<App>> {
-        let mut h = Harness::builder().with_step_dt(0.02).with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+        let mut h = Harness::builder().with_step_dt(0.02).with_size(egui::vec2(900.0, 900.0)).build_ui_state(
             |ui, app: &mut Option<App>| {
                 let a = app.get_or_insert_with(|| {
                     let mut a = App::new(ui.ctx(), None);
@@ -355,7 +412,7 @@ mod tests {
             },
             None,
         );
-        h.run_steps(3);
+        h.run_steps(10);
         h
     }
 
@@ -382,21 +439,21 @@ mod tests {
             audio: vec![],
             value: Settings { standard: "NTSC".into(), ..Settings::default() },
         });
-        h.run_steps(3);
+        h.run_steps(10);
         assert!(h.query_by_label("Capture settings").is_some(), "the dialog should be showing");
         assert!(
             h.query_by_label("No capture device found. Connect the card and press the refresh button.").is_some(),
             "it should explain that no device was found"
         );
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
-        h.run_steps(3);
+        h.run_steps(10);
         assert!(app(&mut h).dialog.is_none());
         assert_eq!(app(&mut h).settings.standard, "PAL", "Cancel must not change the settings");
 
         app(&mut h).dialog = Some(SettingsDialog { video: vec![], audio: vec![], value: Settings::default() });
-        h.run_steps(3);
+        h.run_steps(10);
         h.key_press(Key::Escape);
-        h.run_steps(3);
+        h.run_steps(10);
         assert!(app(&mut h).dialog.is_none(), "Esc closes the dialog");
     }
 
@@ -406,12 +463,71 @@ mod tests {
         let value = "/dev/video9".to_string();
         app(&mut h).dialog =
             Some(SettingsDialog { video: vec![], audio: vec![], value: Settings { video: value, ..Settings::default() } });
-        h.run_steps(3);
+        h.run_steps(10);
         // a combo box exposes its current text as its value
         let values: Vec<String> = h
             .query_all_by_role(egui::accesskit::Role::ComboBox)
             .filter_map(|n| n.accesskit_node().value().map(|v| v.to_string()))
             .collect();
         assert!(values.iter().any(|v| v == "not connected (/dev/video9)"), "combo boxes show: {values:?}");
+    }
+
+    fn open_dialog(h: &mut Harness<'static, Option<App>>, value: Settings) {
+        app(h).dialog = Some(SettingsDialog { video: vec![], audio: vec![], value });
+        h.run_steps(10);
+    }
+
+    fn button(h: &Harness<'static, Option<App>>, label: &str) -> bool {
+        h.query_by_role_and_label(egui::accesskit::Role::Button, label).is_some()
+    }
+
+    #[test]
+    fn choosing_a_quality_profile_changes_the_setting_and_explains_it() {
+        let mut h = harness();
+        open_dialog(&mut h, Settings::default());
+        for q in ["High", "Medium", "Low", "Custom"] {
+            assert!(button(&h, q), "there should be a {q} button");
+        }
+        assert!(h.query_by_label("Best quality, large files. For archiving.").is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Medium").click();
+        h.run_steps(10);
+        assert_eq!(app(&mut h).dialog.as_ref().unwrap().value.quality, "medium");
+        assert!(h.query_by_label("Very good quality, about half the size of High.").is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Low").click();
+        h.run_steps(10);
+        assert_eq!(app(&mut h).dialog.as_ref().unwrap().value.quality, "low");
+        assert!(h.query_by_label("Small files, about a quarter of High or less. Softens the noise a little.").is_some());
+        // the ffmpeg box only exists for Custom
+        assert!(h.query_by_label("Start from High").is_none());
+    }
+
+    #[test]
+    fn custom_options_are_validated_before_they_can_be_saved() {
+        let mut h = harness();
+        open_dialog(&mut h, Settings { quality: "custom".into(), custom_args: String::new(), ..Settings::default() });
+        assert!(button(&h, "Start from High"));
+        assert!(h.query_by_label("Write the ffmpeg options to use.").is_some(), "empty options need a message");
+        let save = h.get_by_role_and_label(egui::accesskit::Role::Button, "Save");
+        assert!(save.accesskit_node().is_disabled(), "Save must be off while the options are empty");
+
+        // unreadable options (unclosed quote)
+        app(&mut h).dialog.as_mut().unwrap().value.custom_args = "-c:v libx264 -metadata t=\"x".into();
+        h.run_steps(10);
+        assert!(h.query_by_label("These options cannot be read: check the quotes.").is_some());
+        assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").accesskit_node().is_disabled());
+
+        // "Start from High" fills in a working starting point and re-enables Save
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Start from High").click();
+        h.run_steps(10);
+        assert_eq!(app(&mut h).dialog.as_ref().unwrap().value.custom_args, quality::high_as_text());
+        assert!(!h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn built_in_profiles_never_block_saving() {
+        let mut h = harness();
+        // garbage in the custom box does not matter when a built-in profile is chosen
+        open_dialog(&mut h, Settings { quality: "low".into(), custom_args: "garbage \"".into(), ..Settings::default() });
+        assert!(!h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").accesskit_node().is_disabled());
     }
 }

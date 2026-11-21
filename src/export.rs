@@ -3,14 +3,12 @@
 
 use crate::ffmpeg::find_ffmpeg;
 use crate::i18n::{tr, trf};
+use crate::quality::Encoding;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-
-const ENCODE: [&str; 12] =
-    ["-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"];
 
 pub struct Job {
     /// ffmpeg arguments (without the program name and without `-progress`)
@@ -25,7 +23,7 @@ fn s(x: impl AsRef<str>) -> String {
 }
 
 /// One video with all the clips, re-encoded: exact cuts.
-pub fn joined_job(src: &Path, clips: &[(f64, f64)], out: &Path) -> Job {
+pub fn joined_job(src: &Path, clips: &[(f64, f64)], out: &Path, enc: &Encoding) -> Job {
     let mut parts = vec![];
     let mut labels = String::new();
     for (i, (a, b)) in clips.iter().enumerate() {
@@ -35,17 +33,28 @@ pub fn joined_job(src: &Path, clips: &[(f64, f64)], out: &Path) -> Job {
         parts.push(format!("[0:a]atrim=start={a:.3}:end={b:.3},asetpts=PTS-{a:.3}/TB[a{i}]"));
         labels += &format!("[v{i}][a{i}]");
     }
-    let graph = format!("{};{labels}concat=n={}:v=1:a=1[v][a]", parts.join(";"), clips.len());
-    let mut args = vec![s("-i"), s(src.to_string_lossy()), s("-filter_complex"), graph, s("-map"), s("[v]"), s("-map"), s("[a]")];
-    args.extend(ENCODE.map(s));
+    let mut graph = format!("{};{labels}concat=n={}:v=1:a=1[v][a]", parts.join(";"), clips.len());
+    // the profile's video filter (the noise reduction of "Low") goes after the join
+    let video = match &enc.filter {
+        Some(f) => {
+            graph += &format!(";[v]{f}[vf]");
+            "[vf]"
+        }
+        None => "[v]",
+    };
+    let mut args = vec![s("-i"), s(src.to_string_lossy()), s("-filter_complex"), graph, s("-map"), s(video), s("-map"), s("[a]")];
+    args.extend(enc.args.iter().cloned());
     args.extend([s("-movflags"), s("+faststart"), s(out.to_string_lossy())]);
     Job { args, seconds: clips.iter().map(|(a, b)| b - a).sum(), out: out.to_path_buf() }
 }
 
 /// A single clip, re-encoded.
-pub fn clip_job(src: &Path, start: f64, end: f64, out: &Path) -> Job {
+pub fn clip_job(src: &Path, start: f64, end: f64, out: &Path, enc: &Encoding) -> Job {
     let mut args = vec![s("-ss"), format!("{start:.3}"), s("-to"), format!("{end:.3}"), s("-i"), s(src.to_string_lossy())];
-    args.extend(ENCODE.map(s));
+    if let Some(f) = &enc.filter {
+        args.extend([s("-vf"), f.clone()]);
+    }
+    args.extend(enc.args.iter().cloned());
     args.extend([s("-movflags"), s("+faststart"), s(out.to_string_lossy())]);
     Job { args, seconds: end - start, out: out.to_path_buf() }
 }
@@ -217,7 +226,7 @@ mod tests {
 
     #[test]
     fn joined_graph_matches_the_python_version() {
-        let j = joined_job(Path::new("/in.mp4"), &[(0.0, 20.0), (40.0, 60.0)], Path::new("/out.mp4"));
+        let j = joined_job(Path::new("/in.mp4"), &[(0.0, 20.0), (40.0, 60.0)], Path::new("/out.mp4"), &Encoding::default());
         let graph = &j.args[j.args.iter().position(|a| a == "-filter_complex").unwrap() + 1];
         assert_eq!(
             graph,
@@ -226,6 +235,26 @@ mod tests {
              [v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]"
         );
         assert_eq!(j.seconds, 40.0);
+    }
+
+    #[test]
+    fn the_profiles_reach_the_ffmpeg_arguments() {
+        use crate::quality::Quality;
+        let low = Encoding::for_profile(Quality::Low);
+        let med = Encoding::for_profile(Quality::Medium);
+        // a clip: the noise filter becomes -vf, and the codec options follow
+        let j = clip_job(Path::new("/in.mp4"), 1.0, 5.0, Path::new("/o.mp4"), &low);
+        let a = j.args.join(" ");
+        assert!(a.contains("-vf hqdn3d=2:1.5:3:3 -c:v libx264 -crf 24"), "{a}");
+        assert!(a.ends_with("-movflags +faststart /o.mp4"), "{a}");
+        assert!(!clip_job(Path::new("/in.mp4"), 1.0, 5.0, Path::new("/o.mp4"), &med).args.contains(&"-vf".to_string()));
+        // a join: the filter goes after the concat, and that is what gets mapped
+        let j = joined_job(Path::new("/in.mp4"), &[(0.0, 2.0), (4.0, 6.0)], Path::new("/o.mp4"), &low);
+        let a = j.args.join(" ");
+        assert!(a.contains("concat=n=2:v=1:a=1[v][a];[v]hqdn3d=2:1.5:3:3[vf]"), "{a}");
+        assert!(a.contains("-map [vf] -map [a] -c:v libx264 -crf 24"), "{a}");
+        let a = joined_job(Path::new("/in.mp4"), &[(0.0, 2.0), (4.0, 6.0)], Path::new("/o.mp4"), &med).args.join(" ");
+        assert!(a.contains("-map [v] -map [a] -c:v libx264 -crf 20"), "{a}");
     }
 
     #[test]
@@ -266,7 +295,7 @@ mod tests {
         let src = d.join("src.mp4");
         synth(&src, 20);
         let out = d.join("clip.mp4");
-        let h = start(vec![clip_job(&src, 5.0, 9.0, &out)], noop());
+        let h = start(vec![clip_job(&src, 5.0, 9.0, &out, &Encoding::default())], noop());
         assert!(wait(&h).is_ok());
         assert!((stream_duration(&out, "v") - 4.0).abs() < 0.1);
         assert!((stream_duration(&out, "a") - 4.0).abs() < 0.1);
@@ -281,7 +310,7 @@ mod tests {
         let src = d.join("src.mp4");
         synth(&src, 20);
         let out = d.join("joined.mp4");
-        let h = start(vec![joined_job(&src, &[(0.0, 5.0), (10.0, 15.0)], &out)], noop());
+        let h = start(vec![joined_job(&src, &[(0.0, 5.0), (10.0, 15.0)], &out, &Encoding::default())], noop());
         assert!(wait(&h).is_ok());
         let (v, a) = (stream_duration(&out, "v"), stream_duration(&out, "a"));
         assert!((v - 10.0).abs() < 0.3 && (a - v).abs() < 0.15, "v={v} a={a}");
@@ -295,7 +324,7 @@ mod tests {
         let src = d.join("src.mp4");
         synth(&src, 30);
         let out = d.join("never.mp4");
-        let h = start(vec![clip_job(&src, 0.0, 30.0, &out)], noop());
+        let h = start(vec![clip_job(&src, 0.0, 30.0, &out, &Encoding::default())], noop());
         std::thread::sleep(std::time::Duration::from_millis(150));
         h.cancel();
         let r = wait(&h);
@@ -309,7 +338,7 @@ mod tests {
     fn an_ffmpeg_error_is_reported() {
         need_ffmpeg!();
         let d = temp_dir("err");
-        let h = start(vec![clip_job(&d.join("missing.mp4"), 0.0, 1.0, &d.join("o.mp4"))], noop());
+        let h = start(vec![clip_job(&d.join("missing.mp4"), 0.0, 1.0, &d.join("o.mp4"), &Encoding::default())], noop());
         let r = wait(&h);
         assert!(r.is_err() && !r.unwrap_err().is_empty());
         let _ = std::fs::remove_dir_all(d);
@@ -323,7 +352,7 @@ mod tests {
         let src = d.join("src.mp4");
         synth(&src, 40);
         let out = d.join("out.mp4");
-        let h = start(vec![clip_job(&src, 0.0, 40.0, &out)], noop());
+        let h = start(vec![clip_job(&src, 0.0, 40.0, &out, &Encoding::default())], noop());
         let mut seen: Vec<f32> = vec![];
         let t0 = std::time::Instant::now();
         while h.result().is_none() && t0.elapsed().as_secs() < 60 {

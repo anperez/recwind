@@ -42,6 +42,18 @@ pub fn stream_duration(path: &Path, kind: &str) -> f64 {
     String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(-1.0)
 }
 
+/// The biggest gap (seconds) between two consecutive audio packets, apart from the very first one.
+pub fn max_audio_gap(path: &Path) -> f64 {
+    let out = Command::new(find_ffprobe().unwrap())
+        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let mut t: Vec<f64> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect();
+    t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    t.windows(2).skip(1).map(|w| w[1] - w[0]).fold(0.0, f64::max)
+}
+
 macro_rules! need_ffmpeg {
     () => {
         if !crate::testutil::have_ffmpeg() {

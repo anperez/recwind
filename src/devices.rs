@@ -21,6 +21,8 @@ pub struct CaptureConfig {
     pub audio: String,
     /// "PAL" or "NTSC"
     pub standard: String,
+    /// how to encode the recording
+    pub encoding: crate::quality::Encoding,
 }
 
 impl CaptureConfig {
@@ -340,8 +342,9 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_input_args_match_the_original_script() {
-        let cfg = CaptureConfig { video: "/dev/video1".into(), audio: "src".into(), standard: "PAL".into() };
+    fn linux_input_args() {
+        let cfg =
+            CaptureConfig { video: "/dev/video1".into(), audio: "src".into(), standard: "PAL".into(), ..Default::default() };
         let a = input_args(&cfg).unwrap().join(" ");
         assert_eq!(
             a,

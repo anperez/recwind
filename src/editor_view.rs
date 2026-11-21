@@ -9,6 +9,8 @@ use crate::ffmpeg::{probe, MediaInfo};
 use crate::i18n::{tr, trf};
 use crate::icons::icon_button;
 use crate::player::{Player, Thumbs};
+use crate::quality::{Encoding, Quality};
+use crate::settings::Settings;
 use crate::timeline::{self, clip_label, fmt_time, TimelineState, N_THUMBS};
 use crate::ui;
 use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, TextureHandle, TextureOptions, Ui};
@@ -25,6 +27,9 @@ struct Row {
 }
 
 pub struct ExportDialog {
+    quality: Quality,
+    /// the custom ffmpeg options from the settings (offered as "Custom" only if they are usable)
+    custom: String,
     rows: Vec<Row>,
     separate: bool,
     file: String,
@@ -34,11 +39,14 @@ pub struct ExportDialog {
 }
 
 impl ExportDialog {
-    fn new(src: &Path, edit: &EditList) -> Self {
+    fn new(src: &Path, edit: &EditList, quality: Quality, custom: &str) -> Self {
         let dir = src.parent().map(|p| p.display().to_string()).unwrap_or_default();
         let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let file = Path::new(&dir).join(format!("{stem}-{}.mp4", tr("edited"))).display().to_string();
+        let custom_ok = Encoding::from_settings(Quality::Custom, custom).is_ok();
         ExportDialog {
+            quality: if quality == Quality::Custom && !custom_ok { Quality::High } else { quality },
+            custom: custom.to_string(),
             rows: edit
                 .clips
                 .iter()
@@ -51,6 +59,18 @@ impl ExportDialog {
             stem,
             pick: None,
         }
+    }
+
+    /// The profiles the user can pick here: Custom only when the settings hold usable options.
+    fn qualities(&self) -> Vec<Quality> {
+        Quality::ALL
+            .into_iter()
+            .filter(|q| *q != Quality::Custom || Encoding::from_settings(Quality::Custom, &self.custom).is_ok())
+            .collect()
+    }
+
+    fn encoding(&self) -> Encoding {
+        Encoding::from_settings(self.quality, &self.custom).unwrap_or_default()
     }
 
     fn is_separate(&self) -> bool {
@@ -145,6 +165,19 @@ fn export_dialog_ui(ctx: &Context, d: &mut ExportDialog) -> DialogResult {
             }
         }
 
+        ui::section(ui, tr("Quality"));
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("export-quality").width(180.0).selected_text(ui::quality_label(d.quality)).show_ui(
+                ui,
+                |ui| {
+                    for q in d.qualities() {
+                        ui.selectable_value(&mut d.quality, q, ui::quality_label(q));
+                    }
+                },
+            );
+            ui::note(ui, ui::quality_hint(d.quality));
+        });
+
         ui::section(ui, tr(if separate { "Folder" } else { "File" }));
         ui.horizontal(|ui| {
             let width = ui.available_width() - 130.0;
@@ -166,7 +199,7 @@ fn export_dialog_ui(ctx: &Context, d: &mut ExportDialog) -> DialogResult {
             }
         });
         ui.add_space(2.0);
-        ui::note(ui, tr("Cuts are exact: the clips are re-encoded with the same quality as the capture (CRF 16)."));
+        ui::note(ui, tr("Cuts are exact: the clips are re-encoded with the quality chosen above."));
 
         ui::button_row(ui, tr("Cancel"), tr("Export"), selected > 0)
     });
@@ -213,6 +246,9 @@ pub struct EditorView {
     texture: Option<TextureHandle>,
     pub status: String,
     export: Export,
+    /// the quality profile chosen in the settings, offered by default when exporting
+    quality: Quality,
+    custom_args: String,
     export_bar: ui::SmoothBar,
 }
 
@@ -229,6 +265,8 @@ impl EditorView {
             texture: None,
             status: tr("Click the timeline to move · drag the yellow edges to trim · double-click a clip to rename it · mouse wheel to zoom").to_string(),
             export: Export::None,
+            quality: Quality::High,
+            custom_args: String::new(),
             export_bar: ui::SmoothBar::default(),
             path,
             player,
@@ -236,6 +274,12 @@ impl EditorView {
         };
         v.player.seek(0.0); // shows the first frame
         Ok(v)
+    }
+
+    /// Take the quality choice from the saved settings.
+    pub fn set_settings(&mut self, s: &Settings) {
+        self.quality = Quality::from_key(&s.quality);
+        self.custom_args = s.custom_args.clone();
     }
 
     pub fn is_busy(&self) -> bool {
@@ -554,7 +598,7 @@ impl EditorView {
     pub(crate) fn open_export(&mut self) {
         if matches!(self.export, Export::None) {
             self.player.pause();
-            self.export = Export::Dialog(ExportDialog::new(&self.path, &self.edit));
+            self.export = Export::Dialog(ExportDialog::new(&self.path, &self.edit, self.quality, &self.custom_args));
         }
     }
 
@@ -635,17 +679,18 @@ impl EditorView {
         for (i, row) in d.rows.iter().enumerate() {
             self.edit.rename(i, &ExportDialog::stored_name(i, row.name.trim()));
         }
+        let enc = d.encoding();
         let chosen = d.selected();
         let clips: Vec<(f64, f64)> = chosen.iter().map(|(i, _)| (self.edit.clips[*i].start, self.edit.clips[*i].end)).collect();
         let jobs: Vec<Job> = if d.is_separate() {
             let _ = std::fs::create_dir_all(d.dir.trim());
-            d.outputs().iter().zip(&clips).map(|(o, (s, e))| export::clip_job(&self.path, *s, *e, o)).collect()
+            d.outputs().iter().zip(&clips).map(|(o, (s, e))| export::clip_job(&self.path, *s, *e, o, &enc)).collect()
         } else {
             let out = PathBuf::from(d.file.trim());
             if clips.len() == 1 {
-                vec![export::clip_job(&self.path, clips[0].0, clips[0].1, &out)]
+                vec![export::clip_job(&self.path, clips[0].0, clips[0].1, &out, &enc)]
             } else {
-                vec![export::joined_job(&self.path, &clips, &out)]
+                vec![export::joined_job(&self.path, &clips, &out, &enc)]
             }
         };
         if jobs.iter().any(|j| j.out == self.path) {
@@ -830,10 +875,27 @@ mod tests {
     }
 
     #[test]
+    fn export_offers_custom_only_when_the_settings_hold_usable_options() {
+        let edit = EditList::new(10.0);
+        let names = |d: &ExportDialog| d.qualities().iter().map(|q| q.key()).collect::<Vec<_>>();
+        let d = ExportDialog::new(Path::new("/x/a.mp4"), &edit, Quality::Medium, "");
+        assert_eq!(names(&d), ["high", "medium", "low"]);
+        assert_eq!(d.quality, Quality::Medium, "it starts with the quality chosen in the settings");
+        let d = ExportDialog::new(Path::new("/x/a.mp4"), &edit, Quality::Custom, "-c:v libx264 -crf 30");
+        assert_eq!(names(&d), ["high", "medium", "low", "custom"]);
+        assert_eq!(d.quality, Quality::Custom);
+        assert_eq!(d.encoding().args, ["-c:v", "libx264", "-crf", "30"]);
+        // Custom chosen in the settings but with nothing usable: do not export with a broken profile
+        let d = ExportDialog::new(Path::new("/x/a.mp4"), &edit, Quality::Custom, "-c:v \"oops");
+        assert_eq!(d.quality, Quality::High);
+        assert_eq!(d.encoding(), Encoding::default());
+    }
+
+    #[test]
     fn export_dialog_ok_is_disabled_with_nothing_checked() {
         let mut edit = EditList::new(10.0);
         edit.split(5.0);
-        let mut d = ExportDialog::new(Path::new("/x/a.mp4"), &edit);
+        let mut d = ExportDialog::new(Path::new("/x/a.mp4"), &edit, Quality::High, "");
         assert_eq!(d.selected().len(), 2);
         for r in d.rows.iter_mut() {
             r.checked = false;
@@ -882,6 +944,38 @@ mod tests {
         assert!(shown.windows(2).all(|w| w[1] >= w[0]), "the bar went backwards");
         assert_eq!(shown.last().copied(), Some(1.0), "the dialog closed before the bar was full");
         assert!(d.join("out.mp4").exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_chosen_quality_changes_the_size_of_the_export() {
+        need_ffmpeg!();
+        let d = temp_dir("ed-quality");
+        let f = d.join("tape.mp4");
+        synth(&f, 12);
+        let mut sizes = vec![];
+        for (q, name) in [(Quality::High, "high"), (Quality::Low, "low")] {
+            let mut h = rig(f.clone());
+            view(&mut h).quality = q;
+            view(&mut h).open_export();
+            h.run_steps(5);
+            let out = d.join(format!("{name}.mp4"));
+            if let Export::Dialog(dlg) = &mut view(&mut h).export {
+                assert_eq!(dlg.quality, q);
+                dlg.file = out.display().to_string();
+            }
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
+            let end = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < end && !matches!(view(&mut h).export, Export::None) {
+                h.run_steps(2);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(out.exists(), "{name} was not exported");
+            sizes.push(std::fs::metadata(&out).unwrap().len());
+        }
+        println!("exported sizes: high {} B, low {} B", sizes[0], sizes[1]);
+        assert!(sizes[1] < sizes[0] * 8 / 10, "Low ({}) should be clearly smaller than High ({})", sizes[1], sizes[0]);
         let _ = std::fs::remove_dir_all(d);
     }
 }

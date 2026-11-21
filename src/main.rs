@@ -14,6 +14,7 @@ mod i18n;
 mod i18n_es;
 mod icons;
 mod player;
+mod quality;
 mod recorder;
 mod settings;
 #[cfg(test)]
