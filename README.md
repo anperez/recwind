@@ -53,7 +53,7 @@ cargo build --release --target x86_64-apple-darwin
 mkdir -p target/universal
 lipo -create -output target/universal/recwind \
   target/aarch64-apple-darwin/release/recwind target/x86_64-apple-darwin/release/recwind
-packaging/macos/build-app.sh 1.0.0 target/universal/recwind     # -> dist/Recwind-1.0.0-macos.dmg
+packaging/macos/build-app.sh 1.0.1 target/universal/recwind     # -> dist/Recwind-1.0.1-macos.dmg
 ```
 
 This makes a universal app (Apple Silicon and Intel) without ffmpeg, which then uses the one from Homebrew
