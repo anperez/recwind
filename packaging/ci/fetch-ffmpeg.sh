@@ -5,7 +5,15 @@
 # FETCH_ONLY=1 skips the checks (they run the downloaded binary).
 set -euo pipefail
 dest="${1:?destination directory}"
-url="${FFMPEG_URL:-https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz}"
+# The build must match the machine: a runner can be x86_64 or ARM (a wrong one fails with "Exec format error")
+arch="$(uname -m)"
+case "$arch" in
+  x86_64|amd64)  asset="linux64" ;;
+  aarch64|arm64) asset="linuxarm64" ;;
+  *) echo "ERROR: no static ffmpeg build is known for the architecture '$arch'" >&2; exit 1 ;;
+esac
+echo "== this machine: $(uname -m) -> using the $asset build"
+url="${FFMPEG_URL:-https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-$asset-gpl.tar.xz}"
 
 mkdir -p "$dest"
 cd "$dest"
