@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Download the static ffmpeg build that the "bundled" packages carry, and check that it can do what
+# Recwind needs: V4L2 and PulseAudio inputs (to capture), and the libx264 and AAC encoders.
+#   fetch-ffmpeg.sh <destination directory>      -> <destination>/bin/ffmpeg and ffprobe
+# FETCH_ONLY=1 skips the checks (they run the downloaded binary).
+set -euo pipefail
+dest="${1:?destination directory}"
+url="${FFMPEG_URL:-https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz}"
+
+mkdir -p "$dest"
+cd "$dest"
+echo "== downloading $url"
+curl -fSL --retry 3 --retry-delay 5 -o ff.tar.xz "$url"
+ls -la ff.tar.xz
+echo "== extracting"
+tar -xf ff.tar.xz --strip-components=1
+rm -f ff.tar.xz
+ls -la bin
+[ -x bin/ffmpeg ] && [ -x bin/ffprobe ] || { echo "ERROR: bin/ffmpeg or bin/ffprobe is missing from the archive" >&2; exit 1; }
+
+if [ "${FETCH_ONLY:-}" = "1" ]; then echo "(checks skipped)"; exit 0; fi
+
+echo "== version"
+./bin/ffmpeg -hide_banner -version | head -3
+./bin/ffmpeg -hide_banner -devices > devices.txt 2>&1 || true
+./bin/ffmpeg -hide_banner -encoders > encoders.txt 2>&1 || true
+echo "== input/output devices it was built with"; cat devices.txt
+
+fail=0
+check() { # <what> <file> <pattern>
+  if grep -qE "$3" "$2"; then echo "ok:      $1"; else echo "MISSING: $1  (no match for '$3' in $2)" >&2; fail=1; fi
+}
+check "V4L2 capture input"    devices.txt  '^ *D.* v4l2'
+check "PulseAudio input"      devices.txt  '^ *D.* pulse'
+check "libx264 encoder"       encoders.txt ' libx264 '
+check "AAC encoder"           encoders.txt ' aac '
+[ $fail = 0 ] || { echo "ERROR: this ffmpeg build cannot be bundled" >&2; exit 1; }
+echo "all requirements met"

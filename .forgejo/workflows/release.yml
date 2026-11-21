@@ -44,14 +44,8 @@ jobs:
       - name: Build
         run: . "$HOME/.cargo/env" && cargo build --release
       - name: Static ffmpeg to bundle (GPL build with x264 and PulseAudio)
-        run: |
-          mkdir -p /tmp/ffmpeg && cd /tmp/ffmpeg
-          curl -fsSL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
-          tar -xf ff.tar.xz --strip-components=1
-          # the bundle only works if this build can capture: V4L2 and PulseAudio inputs, and x264
-          ./bin/ffmpeg -hide_banner -devices 2>&1 | grep -E 'v4l2' 
-          ./bin/ffmpeg -hide_banner -devices 2>&1 | grep -E 'pulse'
-          ./bin/ffmpeg -hide_banner -encoders 2>&1 | grep -E ' libx264 '
+        # also checks that it can capture (V4L2, PulseAudio) and encode (x264, AAC), and says which is missing
+        run: packaging/ci/fetch-ffmpeg.sh /tmp/ffmpeg
       - name: Packages
         run: |
           version="${TAG#v}"

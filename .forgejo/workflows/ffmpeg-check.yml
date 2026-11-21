@@ -1,0 +1,25 @@
+# A quick check (about a minute) that the static ffmpeg we bundle downloads and can capture and encode.
+# It runs on its own when the script changes, or by hand, so it can be debugged without waiting for
+# the whole release pipeline (tests and compilation take about 20 minutes).
+name: ffmpeg-check
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - packaging/ci/fetch-ffmpeg.sh
+      - .forgejo/workflows/ffmpeg-check.yml
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+          command -v xz >/dev/null && command -v curl >/dev/null || {
+            $SUDO apt-get update -qq
+            $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates xz-utils
+          }
+      - name: Download the static ffmpeg and check it
+        run: packaging/ci/fetch-ffmpeg.sh /tmp/ffmpeg

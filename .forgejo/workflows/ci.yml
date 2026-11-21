@@ -2,6 +2,12 @@ name: ci
 on:
   push:
     branches: ["**"]
+    # changes that only touch these cannot break the code or its tests
+    paths-ignore:
+      - "packaging/**"
+      - ".forgejo/workflows/ffmpeg-check.yml"
+      - ".forgejo/workflows/release.yml"
+      - "README.md"
   pull_request:
 
 jobs:
