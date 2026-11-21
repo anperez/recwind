@@ -1,0 +1,257 @@
+//! Listing capture devices, and building the platform-specific ffmpeg input arguments.
+//!
+//! Linux (V4L2 + PulseAudio/PipeWire) is the tested path. The macOS (AVFoundation) and Windows
+//! (DirectShow) parts follow ffmpeg's documented output, but have not been run on real hardware.
+
+use crate::ffmpeg::find_ffmpeg;
+use crate::i18n::tr;
+use std::process::{Command, Stdio};
+
+/// A device: the label shown to the user and the value ffmpeg needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub label: String,
+    pub value: String,
+}
+
+/// What the user picked in the settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptureConfig {
+    pub video: String,
+    pub audio: String,
+    /// "PAL" or "NTSC"
+    pub standard: String,
+}
+
+impl CaptureConfig {
+    pub fn is_complete(&self) -> bool {
+        !self.video.is_empty() && !self.audio.is_empty()
+    }
+}
+
+// ------------------------------------------------------------------------------------- input args
+
+/// ffmpeg arguments for the two inputs: input 0 = video, input 1 = audio.
+pub fn input_args(cfg: &CaptureConfig) -> Result<Vec<String>, String> {
+    let s = |x: &str| x.to_string();
+    if cfg!(target_os = "linux") {
+        Ok(vec![
+            s("-f"), s("v4l2"), s("-standard"), cfg.standard.clone(), s("-channel"), s("0"),
+            s("-thread_queue_size"), s("512"), s("-i"), cfg.video.clone(),
+            s("-f"), s("pulse"), s("-thread_queue_size"), s("512"), s("-i"), cfg.audio.clone(),
+        ])
+    } else if cfg!(target_os = "macos") {
+        let fps = if cfg.standard == "NTSC" { "29.97" } else { "25" };
+        Ok(vec![
+            s("-f"), s("avfoundation"), s("-framerate"), s(fps), s("-i"), format!("{}:none", cfg.video),
+            s("-f"), s("avfoundation"), s("-i"), format!("none:{}", cfg.audio),
+        ])
+    } else if cfg!(windows) {
+        Ok(vec![
+            s("-f"), s("dshow"), s("-rtbufsize"), s("256M"), s("-i"), format!("video={}", cfg.video),
+            s("-f"), s("dshow"), s("-i"), format!("audio={}", cfg.audio),
+        ])
+    } else {
+        Err(tr("Capture is not supported on this platform").to_string())
+    }
+}
+
+/// Arguments for a standalone ffmpeg that only reads the audio input (the monitor).
+pub fn audio_input_args(cfg: &CaptureConfig) -> Vec<String> {
+    let s = |x: &str| x.to_string();
+    if cfg!(target_os = "linux") {
+        vec![s("-f"), s("pulse"), s("-i"), cfg.audio.clone()]
+    } else if cfg!(target_os = "macos") {
+        vec![s("-f"), s("avfoundation"), s("-i"), format!("none:{}", cfg.audio)]
+    } else {
+        vec![s("-f"), s("dshow"), s("-i"), format!("audio={}", cfg.audio)]
+    }
+}
+
+// ----------------------------------------------------------------------------------------- listing
+
+pub fn video_devices() -> Vec<Device> {
+    if cfg!(target_os = "linux") {
+        linux_video_devices()
+    } else {
+        list_with_ffmpeg().0
+    }
+}
+
+pub fn audio_devices() -> Vec<Device> {
+    if cfg!(target_os = "linux") {
+        linux_audio_devices()
+    } else {
+        list_with_ffmpeg().1
+    }
+}
+
+fn read_trim(path: &str) -> String {
+    std::fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+fn linux_video_devices() -> Vec<Device> {
+    let mut nodes: Vec<(u32, String)> = std::fs::read_dir("/dev")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let n = name.strip_prefix("video")?.parse().ok()?;
+            Some((n, name))
+        })
+        .collect();
+    nodes.sort();
+    nodes
+        .into_iter()
+        .filter_map(|(_, name)| {
+            let sysd = format!("/sys/class/video4linux/{name}");
+            let index = read_trim(&format!("{sysd}/index"));
+            if !index.is_empty() && index != "0" {
+                return None; // metadata nodes
+            }
+            let label = read_trim(&format!("{sysd}/name"));
+            let label = if label.is_empty() { tr("Video").to_string() } else { label };
+            Some(Device { label: format!("{label} (/dev/{name})"), value: format!("/dev/{name}") })
+        })
+        .collect()
+}
+
+fn linux_audio_devices() -> Vec<Device> {
+    let out = Command::new("pactl").args(["list", "sources"]).stdin(Stdio::null()).output();
+    match out {
+        Ok(o) if o.status.success() => parse_pactl_sources(&String::from_utf8_lossy(&o.stdout)),
+        _ => vec![],
+    }
+}
+
+/// Parse `pactl list sources`: one `Source #N` block each, with `Name:` and `Description:`.
+pub fn parse_pactl_sources(text: &str) -> Vec<Device> {
+    let mut out = vec![];
+    let (mut name, mut desc): (Option<String>, Option<String>) = (None, None);
+    let mut flush = |name: &mut Option<String>, desc: &mut Option<String>| {
+        if let Some(n) = name.take() {
+            let d = desc.take().unwrap_or_else(|| n.clone());
+            if !n.ends_with(".monitor") {
+                out.push(Device { label: d, value: n });
+            }
+        }
+        *desc = None;
+    };
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("Source #") {
+            flush(&mut name, &mut desc);
+        } else if let Some(v) = t.strip_prefix("Name: ") {
+            name = Some(v.to_string());
+        } else if let Some(v) = t.strip_prefix("Description: ") {
+            desc = Some(v.to_string());
+        }
+    }
+    flush(&mut name, &mut desc);
+    out
+}
+
+/// macOS and Windows: ask ffmpeg itself. Returns (video, audio).
+fn list_with_ffmpeg() -> (Vec<Device>, Vec<Device>) {
+    let Some(ff) = find_ffmpeg() else { return (vec![], vec![]) };
+    let args: &[&str] = if cfg!(target_os = "macos") {
+        &["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""]
+    } else {
+        &["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]
+    };
+    let Ok(out) = Command::new(ff).args(args).stdin(Stdio::null()).output() else { return (vec![], vec![]) };
+    // ffmpeg prints the list on stderr and exits with an error: that is expected
+    let text = String::from_utf8_lossy(&out.stderr);
+    if cfg!(target_os = "macos") {
+        parse_avfoundation(&text)
+    } else {
+        parse_dshow(&text)
+    }
+}
+
+/// Parse `ffmpeg -f avfoundation -list_devices true -i ""`. The value is the device index.
+pub fn parse_avfoundation(text: &str) -> (Vec<Device>, Vec<Device>) {
+    let (mut video, mut audio) = (vec![], vec![]);
+    let mut in_audio = false;
+    for line in text.lines() {
+        if line.contains("AVFoundation video devices") {
+            in_audio = false;
+        } else if line.contains("AVFoundation audio devices") {
+            in_audio = true;
+        } else if let Some(rest) = line.split("] [").nth(1) {
+            // "... @ 0x7f] [0] FaceTime HD Camera"  ->  rest = "0] FaceTime HD Camera"
+            if let Some((idx, name)) = rest.split_once("] ") {
+                if idx.chars().all(|c| c.is_ascii_digit()) && !name.trim().is_empty() {
+                    let d = Device { label: name.trim().to_string(), value: idx.to_string() };
+                    if in_audio { audio.push(d) } else { video.push(d) }
+                }
+            }
+        }
+    }
+    (video, audio)
+}
+
+/// Parse `ffmpeg -list_devices true -f dshow -i dummy`. The value is the device name.
+pub fn parse_dshow(text: &str) -> (Vec<Device>, Vec<Device>) {
+    let (mut video, mut audio) = (vec![], vec![]);
+    for line in text.lines() {
+        // [dshow @ 0x...] "USB Video" (video)
+        let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) else { continue };
+        if b <= a || line.contains("Alternative name") {
+            continue;
+        }
+        let name = line[a + 1..b].to_string();
+        let kind = &line[b + 1..];
+        let d = Device { label: name.clone(), value: name };
+        if kind.contains("(video)") {
+            video.push(d);
+        } else if kind.contains("(audio)") {
+            audio.push(d);
+        }
+    }
+    (video, audio)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pactl_skips_monitors_and_uses_description() {
+        let text = "Source #55\n\tState: SUSPENDED\n\tName: alsa_input.usb-Elgato-01.stereo-fallback\n\
+                    \tDescription: Video Capture v2 Stereo\n\nSource #1018\n\tName: alsa_output.pci.hdmi-stereo.monitor\n\
+                    \tDescription: Monitor of HDMI\n";
+        let d = parse_pactl_sources(text);
+        assert_eq!(d, vec![Device { label: "Video Capture v2 Stereo".into(), value: "alsa_input.usb-Elgato-01.stereo-fallback".into() }]);
+    }
+
+    #[test]
+    fn avfoundation_list() {
+        let text = "[AVFoundation indev @ 0x7f8] AVFoundation video devices:\n[AVFoundation indev @ 0x7f8] [0] FaceTime HD Camera\n\
+                    [AVFoundation indev @ 0x7f8] [1] USB Capture\n[AVFoundation indev @ 0x7f8] AVFoundation audio devices:\n\
+                    [AVFoundation indev @ 0x7f8] [0] MacBook Microphone\n[AVFoundation indev @ 0x7f8] [1] USB Audio\n";
+        let (v, a) = parse_avfoundation(text);
+        assert_eq!(v.iter().map(|d| (d.value.as_str(), d.label.as_str())).collect::<Vec<_>>(), [("0", "FaceTime HD Camera"), ("1", "USB Capture")]);
+        assert_eq!(a.iter().map(|d| d.value.as_str()).collect::<Vec<_>>(), ["0", "1"]);
+    }
+
+    #[test]
+    fn dshow_list() {
+        let text = "[dshow @ 0x1] DirectShow video devices (some may be both video and audio devices)\n\
+                    [dshow @ 0x1]  \"USB Video\" (video)\n[dshow @ 0x1]   Alternative name \"@device_pnp_x\"\n\
+                    [dshow @ 0x1] DirectShow audio devices\n[dshow @ 0x1]  \"Line In (USB Audio)\" (audio)\n";
+        let (v, a) = parse_dshow(text);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].value, "USB Video");
+        assert_eq!(a[0].value, "Line In (USB Audio)");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_input_args_match_the_original_script() {
+        let cfg = CaptureConfig { video: "/dev/video1".into(), audio: "src".into(), standard: "PAL".into() };
+        let a = input_args(&cfg).unwrap().join(" ");
+        assert_eq!(a, "-f v4l2 -standard PAL -channel 0 -thread_queue_size 512 -i /dev/video1 -f pulse -thread_queue_size 512 -i src");
+    }
+}

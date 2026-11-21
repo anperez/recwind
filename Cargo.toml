@@ -1,0 +1,20 @@
+[package]
+name = "recwind"
+version = "0.1.0"
+edition = "2021"
+description = "Simple analog video capture with a built-in cut editor"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.34", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+egui_extras = { version = "0.34", features = ["svg"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+cpal = "0.16"
+sys-locale = "0.3"
+dirs = "6"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
