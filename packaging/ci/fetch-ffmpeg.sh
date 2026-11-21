@@ -20,10 +20,12 @@ cd "$dest"
 echo "== downloading $url"
 curl -fSL --retry 3 --retry-delay 5 -o ff.tar.xz "$url"
 ls -la ff.tar.xz
-echo "== extracting"
-tar -xf ff.tar.xz --strip-components=1
+echo "== extracting only ffmpeg and ffprobe (ffplay is not needed and is a third of the size)"
+df -h . | tail -1
+tar -xf ff.tar.xz --strip-components=1 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe' '*/LICENSE*'
 rm -f ff.tar.xz
 ls -la bin
+df -h . | tail -1
 [ -x bin/ffmpeg ] && [ -x bin/ffprobe ] || { echo "ERROR: bin/ffmpeg or bin/ffprobe is missing from the archive" >&2; exit 1; }
 
 if [ "${FETCH_ONLY:-}" = "1" ]; then echo "(checks skipped)"; exit 0; fi
