@@ -1,5 +1,11 @@
 # Recwind
 
+> **Disclaimer:** this project was vibe-coded with an AI assistant (Claude) to scratch a personal itch:
+> digitizing analog video from a USB capture card without fighting with the usual tools. It works for that
+> use, on Linux and with the capture card it was developed with, but it has not been audited or tested
+> broadly, and the macOS and Windows capture paths have never run on real hardware. Treat it accordingly,
+> keep your original tapes until you have checked the result, and expect rough edges.
+
 A small, focused app to capture video from a USB capture card (digitizing VHS tapes, camcorders,
 consoles, any analog or HDMI source). It does one thing well: **capture while you watch, then cut the
 recording into clips and export them.**
