@@ -6,6 +6,7 @@ use crate::devices::CaptureConfig;
 use crate::dialogs::{self, Pick};
 use crate::i18n::{tr, trf};
 use crate::icons::{icon_button, icon_toggle, RED};
+use crate::meta::{self, Tags};
 use crate::quality::{Encoding, Quality};
 use crate::recorder::{self, Finalized};
 use crate::settings::Settings;
@@ -53,6 +54,8 @@ pub struct CaptureView {
     pub state: RecState,
     custom_path: Option<PathBuf>,
     pub final_path: PathBuf,
+    /// title and date of the recording in progress
+    tags: Tags,
     path_text: String,
     segments: Vec<PathBuf>,
     acc: Duration,
@@ -86,6 +89,7 @@ impl CaptureView {
             state: RecState::Idle,
             custom_path: None,
             final_path: PathBuf::new(),
+            tags: Tags::default(),
             path_text: String::new(),
             segments: vec![],
             acc: Duration::ZERO,
@@ -112,7 +116,7 @@ impl CaptureView {
     fn run_capture(&mut self, cfg: &CaptureConfig, out: Option<&Path>, max_s: Option<u64>) -> Result<(), String> {
         #[cfg(test)]
         if let Some(inputs) = self.test_inputs.clone() {
-            return self.capture.as_mut().ok_or("no capture")?.run_with_inputs(inputs, out, max_s, &cfg.encoding);
+            return self.capture.as_mut().ok_or("no capture")?.run_with_inputs(inputs, out, max_s, &cfg.encoding, &cfg.tags);
         }
         self.capture.as_mut().ok_or_else(|| "no capture".to_string())?.run(cfg, out, max_s)
     }
@@ -125,6 +129,7 @@ impl CaptureView {
             audio: settings.audio.clone(),
             standard: settings.standard.clone(),
             encoding,
+            tags: Default::default(),
         }
     }
 
@@ -168,6 +173,9 @@ impl CaptureView {
 
     fn begin(&mut self, path: PathBuf) {
         self.path_text = path.display().to_string();
+        // a title only if the user chose the file name: the temporary ones are just a timestamp
+        let title = self.custom_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string());
+        self.tags = Tags::new(title.as_deref(), Some(meta::now()));
         self.final_path = path;
         self.segments.clear();
         self.acc = Duration::ZERO;
@@ -184,7 +192,8 @@ impl CaptureView {
         self.segments.push(seg.clone());
         self.state = RecState::Recording;
         self.seg_start = Some(Instant::now());
-        let cfg = Self::cfg(settings);
+        let mut cfg = Self::cfg(settings);
+        cfg.tags = self.tags.clone();
         if let Err(e) = self.run_capture(&cfg, Some(&seg), Some(remaining)) {
             self.error = Some(e);
         }
@@ -227,8 +236,9 @@ impl CaptureView {
         self.status = tr("Joining segments…").to_string();
         let (tx, rx) = channel();
         let (segments, final_path, repaint) = (self.segments.clone(), self.final_path.clone(), self.repaint.clone());
+        let tags = self.tags.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(recorder::finalize(&segments, &final_path));
+            let _ = tx.send(recorder::finalize(&segments, &final_path, &tags));
             repaint();
         });
         self.finalizing = Some(rx);
@@ -254,7 +264,7 @@ impl CaptureView {
 
     /// Like `finalize`, but waits for it (used when quitting, so no half-joined files are left).
     fn finalize_now(&mut self, settings: &Settings) {
-        let result = recorder::finalize(&self.segments, &self.final_path);
+        let result = recorder::finalize(&self.segments, &self.final_path, &self.tags);
         self.finished(settings, result);
     }
 
@@ -745,6 +755,10 @@ mod tests {
             std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         assert_eq!(left, ["recwind.mp4"], "the segments should be gone");
         assert_eq!(v.size_bytes, std::fs::metadata(&file).unwrap().len(), "the size shown ends as the final file size");
+        // a file name chosen by the user is the title, and the joined (paused) recording has the date too
+        assert_eq!(crate::ffmpeg::read_tag(&file, "title").as_deref(), Some("recwind"));
+        let date = crate::ffmpeg::read_tag(&file, "date").expect("the date");
+        assert!(date.len() >= 20 && date.as_bytes()[10] == b'T', "{date}");
         // How much was recorded depends on how fast the machine is, so only check that there is video
         // and that audio and video are the same length to within what ffmpeg drops on stop. (The audio
         // gap at the join is checked without real-time recording, in recorder::tests.)
@@ -856,5 +870,18 @@ mod tests {
         // it is in the file row, below the clock row, not next to the clock
         let clock = h.get_by_label("00:00:00");
         assert!(size.rect().top() > clock.rect().bottom(), "size {:?} should be below the clock {:?}", size.rect(), clock.rect());
+    }
+
+    #[test]
+    fn only_a_chosen_file_name_becomes_the_title() {
+        let ctx = Context::default();
+        let mut v = CaptureView::new(&ctx, None);
+        v.custom_path = None;
+        v.begin(temp_dir().join("recwind-20261121-153000.mp4"));
+        assert_eq!(v.tags.title, None, "a temporary file is just a timestamp");
+        assert!(v.tags.date.is_some(), "but it has a date");
+        v.custom_path = Some(PathBuf::from("/videos/Holidays 1994.mp4"));
+        v.begin(PathBuf::from("/videos/Holidays 1994.mp4"));
+        assert_eq!(v.tags.title.as_deref(), Some("Holidays 1994"));
     }
 }

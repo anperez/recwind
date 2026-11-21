@@ -23,6 +23,8 @@ pub struct CaptureConfig {
     pub standard: String,
     /// how to encode the recording
     pub encoding: crate::quality::Encoding,
+    /// title and date written into the recording
+    pub tags: crate::meta::Tags,
 }
 
 impl CaptureConfig {

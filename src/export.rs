@@ -3,6 +3,7 @@
 
 use crate::ffmpeg::find_ffmpeg;
 use crate::i18n::{tr, trf};
+use crate::meta::Tags;
 use crate::quality::Encoding;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -57,6 +58,15 @@ pub fn clip_job(src: &Path, start: f64, end: f64, out: &Path, enc: &Encoding) ->
     args.extend(enc.args.iter().cloned());
     args.extend([s("-movflags"), s("+faststart"), s(out.to_string_lossy())]);
     Job { args, seconds: end - start, out: out.to_path_buf() }
+}
+
+impl Job {
+    /// Write the title and date into the output (the options go just before the output file).
+    pub fn tagged(mut self, tags: &Tags) -> Job {
+        let at = self.args.len() - 1;
+        self.args.splice(at..at, tags.args());
+        self
+    }
 }
 
 /// Replace characters that are not valid in file names.
@@ -368,6 +378,54 @@ mod tests {
         let biggest = seen.windows(2).map(|w| w[1] - w[0]).fold(0.0f32, f32::max);
         assert!(seen.len() >= 8, "only {} updates", seen.len());
         assert!(biggest < 0.2, "the biggest jump was {biggest}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn tags_go_just_before_the_output_file() {
+        let tags = Tags::new(Some("Wedding"), Some("2026-11-21T10:00:00+01:00".into()));
+        let j = clip_job(Path::new("/in.mp4"), 1.0, 5.0, Path::new("/o.mp4"), &Encoding::default()).tagged(&tags);
+        let a = j.args.join(" ");
+        assert!(a.ends_with("-metadata title=Wedding -metadata date=2026-11-21T10:00:00+01:00 /o.mp4"), "{a}");
+        let j = joined_job(Path::new("/in.mp4"), &[(0.0, 2.0), (4.0, 6.0)], Path::new("/o.mp4"), &Encoding::default())
+            .tagged(&Tags::default());
+        assert!(j.args.join(" ").ends_with("-metadata title= /o.mp4"), "no title clears it");
+    }
+
+    #[test]
+    fn exports_carry_their_tags_and_never_the_title_of_the_source() {
+        need_ffmpeg!();
+        let d = temp_dir("tags");
+        let plain = d.join("plain.mp4");
+        synth(&plain, 6);
+        // a source that already has a title and a date, like a recording made with a name
+        let src = d.join("src.mp4");
+        let st = Command::new(find_ffmpeg().unwrap())
+            .args(["-v", "error", "-y", "-i"])
+            .arg(&plain)
+            .args(["-c", "copy", "-metadata", "title=Source title", "-metadata", "date=2020-01-02T03:04:05+00:00"])
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let enc = Encoding::default();
+        let date = Some("2020-01-02T03:04:05+00:00".to_string());
+
+        let one = d.join("one.mp4");
+        let h = start(vec![clip_job(&src, 0.0, 3.0, &one, &enc).tagged(&Tags::new(Some("Wedding"), date.clone()))], noop());
+        wait(&h).unwrap();
+        assert_eq!(crate::ffmpeg::read_tag(&one, "title").as_deref(), Some("Wedding"));
+        assert_eq!(crate::ffmpeg::read_tag(&one, "date").as_deref(), date.as_deref());
+
+        // no title: the source's must not leak into the export
+        let joined = d.join("joined.mp4");
+        let h = start(
+            vec![joined_job(&src, &[(0.0, 2.0), (3.0, 5.0)], &joined, &enc).tagged(&Tags::new(None, date.clone()))],
+            noop(),
+        );
+        wait(&h).unwrap();
+        assert_eq!(crate::ffmpeg::read_tag(&joined, "title"), None);
+        assert_eq!(crate::ffmpeg::read_tag(&joined, "date").as_deref(), date.as_deref());
         let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -8,6 +8,7 @@ use crate::export::{self, ExportHandle, Job};
 use crate::ffmpeg::{probe, MediaInfo};
 use crate::i18n::{tr, trf};
 use crate::icons::icon_button;
+use crate::meta::{self, Tags};
 use crate::player::{Player, Thumbs};
 use crate::quality::{Encoding, Quality};
 use crate::settings::Settings;
@@ -33,6 +34,9 @@ pub struct ExportDialog {
     rows: Vec<Row>,
     separate: bool,
     file: String,
+    /// The last file name made from the clip. While `file` still equals it, `file` follows the clip's
+    /// name; as soon as it is anything else (typed, picked) it is the user's.
+    auto_file: String,
     dir: String,
     stem: String,
     pick: Option<Pick>,
@@ -42,23 +46,36 @@ impl ExportDialog {
     fn new(src: &Path, edit: &EditList, quality: Quality, custom: &str) -> Self {
         let dir = src.parent().map(|p| p.display().to_string()).unwrap_or_default();
         let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let file = Path::new(&dir).join(format!("{stem}-{}.mp4", tr("edited"))).display().to_string();
         let custom_ok = Encoding::from_settings(Quality::Custom, custom).is_ok();
+        let rows: Vec<Row> = edit
+            .clips
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Row { checked: true, name: clip_label(edit, i), duration: c.len() })
+            .collect();
+        let file = Self::default_file(&dir, &stem, &rows);
         ExportDialog {
             quality: if quality == Quality::Custom && !custom_ok { Quality::High } else { quality },
             custom: custom.to_string(),
-            rows: edit
-                .clips
-                .iter()
-                .enumerate()
-                .map(|(i, c)| Row { checked: true, name: clip_label(edit, i), duration: c.len() })
-                .collect(),
             separate: false,
+            auto_file: file.clone(),
             file,
+            rows,
             dir,
             stem,
             pick: None,
         }
+    }
+
+    /// The file to propose: the name of the clip when there is only one (and it has a name), else
+    /// `<source>-edited.mp4`.
+    fn default_file(dir: &str, stem: &str, rows: &[Row]) -> String {
+        let named = match rows {
+            [only] => export::safe_filename(&Self::stored_name(0, only.name.trim())),
+            _ => String::new(),
+        };
+        let base = if named.is_empty() { format!("{stem}-{}", tr("edited")) } else { named };
+        Path::new(dir).join(format!("{base}.mp4")).display().to_string()
     }
 
     /// The profiles the user can pick here: Custom only when the settings hold usable options.
@@ -104,6 +121,11 @@ enum DialogResult {
 }
 
 fn export_dialog_ui(ctx: &Context, d: &mut ExportDialog) -> DialogResult {
+    // with a single clip, the file follows the clip's name until the user chooses a file themselves
+    if d.rows.len() == 1 && d.file == d.auto_file {
+        d.auto_file = ExportDialog::default_file(&d.dir, &d.stem, &d.rows);
+        d.file = d.auto_file.clone();
+    }
     let selected = d.selected().len();
     let total = d.rows.len();
     let selected_secs: f64 = d.rows.iter().filter(|r| r.checked).map(|r| r.duration).sum();
@@ -692,15 +714,24 @@ impl EditorView {
         let enc = d.encoding();
         let chosen = d.selected();
         let clips: Vec<(f64, f64)> = chosen.iter().map(|(i, _)| (self.edit.clips[*i].start, self.edit.clips[*i].end)).collect();
+        // The date is the recording's. The title is the clip's name when the video is a single clip; a
+        // joined video has none (and must not inherit the source's), and neither has an unnamed clip.
+        let date = meta::date_of_file(&self.path);
+        let tags_of = |i: usize| Tags::new(Some(self.edit.clips[i].name.as_str()), date.clone());
         let jobs: Vec<Job> = if d.is_separate() {
             let _ = std::fs::create_dir_all(d.dir.trim());
-            d.outputs().iter().zip(&clips).map(|(o, (s, e))| export::clip_job(&self.path, *s, *e, o, &enc)).collect()
+            d.outputs()
+                .iter()
+                .zip(&chosen)
+                .zip(&clips)
+                .map(|((o, (i, _)), (s, e))| export::clip_job(&self.path, *s, *e, o, &enc).tagged(&tags_of(*i)))
+                .collect()
         } else {
             let out = PathBuf::from(d.file.trim());
             if clips.len() == 1 {
-                vec![export::clip_job(&self.path, clips[0].0, clips[0].1, &out, &enc)]
+                vec![export::clip_job(&self.path, clips[0].0, clips[0].1, &out, &enc).tagged(&tags_of(chosen[0].0))]
             } else {
-                vec![export::joined_job(&self.path, &clips, &out, &enc)]
+                vec![export::joined_job(&self.path, &clips, &out, &enc).tagged(&Tags::new(None, date.clone()))]
             }
         };
         if jobs.iter().any(|j| j.out == self.path) {
@@ -988,6 +1019,74 @@ mod tests {
         }
         println!("exported sizes: high {} B, low {} B", sizes[0], sizes[1]);
         assert!(sizes[1] < sizes[0] * 8 / 10, "Low ({}) should be clearly smaller than High ({})", sizes[1], sizes[0]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_single_named_clip_names_the_file() {
+        let mut edit = EditList::new(10.0);
+        let file = |edit: &EditList| {
+            let d = ExportDialog::new(Path::new("/x/tape.mp4"), edit, Quality::High, "");
+            Path::new(&d.file).file_name().unwrap().to_string_lossy().to_string()
+        };
+        assert_eq!(file(&edit), "tape-edited.mp4", "a single clip without a name keeps the default");
+        edit.rename(0, "Wedding / day 1");
+        assert_eq!(file(&edit), "Wedding _ day 1.mp4", "the clip's name, made safe for a file name");
+        edit.split(5.0);
+        assert_eq!(file(&edit), "tape-edited.mp4", "with several clips the file is not named after one of them");
+    }
+
+    #[test]
+    fn the_file_follows_the_name_of_a_single_clip_until_it_is_edited() {
+        need_ffmpeg!();
+        let d = temp_dir("ed-follow");
+        let f = d.join("tape.mp4");
+        synth(&f, 6);
+        let mut h = rig(f);
+        view(&mut h).open_export();
+        h.run_steps(5);
+        let file = |h: &mut Harness<'static, Rig>| match &view(h).export {
+            Export::Dialog(dlg) => Path::new(&dlg.file).file_name().unwrap().to_string_lossy().to_string(),
+            _ => panic!("the dialog should be open"),
+        };
+        assert_eq!(file(&mut h), "tape-edited.mp4");
+        if let Export::Dialog(dlg) = &mut view(&mut h).export {
+            dlg.rows[0].name = "Holidays".into(); // typed in the clip's name box
+        }
+        h.run_steps(3);
+        assert_eq!(file(&mut h), "Holidays.mp4", "the file follows what is typed");
+        // once the user sets the file themselves, it is theirs
+        if let Export::Dialog(dlg) = &mut view(&mut h).export {
+            dlg.file = d.join("mine.mp4").display().to_string();
+            dlg.rows[0].name = "Other".into();
+        }
+        h.run_steps(3);
+        assert_eq!(file(&mut h), "mine.mp4");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn exporting_a_single_named_clip_tags_it_with_its_name() {
+        need_ffmpeg!();
+        let d = temp_dir("ed-title");
+        let f = d.join("tape.mp4");
+        synth(&f, 8);
+        let mut h = rig(f);
+        view(&mut h).edit.rename(0, "Wedding");
+        view(&mut h).open_export();
+        h.run_steps(5);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
+        h.run_steps(5);
+        let end = Instant::now() + Duration::from_secs(300);
+        while Instant::now() < end && !matches!(view(&mut h).export, Export::None) {
+            h.run_steps(2);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(matches!(view(&mut h).export, Export::None), "export did not finish: {}", view(&mut h).status);
+        let out = d.join("Wedding.mp4");
+        assert!(out.exists(), "the file takes the clip's name");
+        assert_eq!(crate::ffmpeg::read_tag(&out, "title").as_deref(), Some("Wedding"));
+        assert!(crate::ffmpeg::read_tag(&out, "date").is_some(), "the date comes from the original");
         let _ = std::fs::remove_dir_all(d);
     }
 }

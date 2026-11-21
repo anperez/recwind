@@ -146,6 +146,20 @@ pub fn probe(path: &Path) -> Result<MediaInfo, String> {
     parse_probe(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// One tag of the container (`title`, `date`...), if the file has it.
+pub fn read_tag(path: &Path, key: &str) -> Option<String> {
+    let out = Command::new(find_ffprobe()?)
+        .args(["-v", "error", "-show_entries"])
+        .arg(format!("format_tags={key}"))
+        .args(["-of", "default=noprint_wrappers=1:nokey=1"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!v.is_empty()).then_some(v)
+}
+
 /// Duration of the first audio stream of a file (not the container: they differ in our captures).
 pub fn audio_duration(path: &Path) -> Option<f64> {
     let out = Command::new(find_ffprobe()?)

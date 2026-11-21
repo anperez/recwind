@@ -13,6 +13,7 @@ mod ffmpeg;
 mod i18n;
 mod i18n_es;
 mod icons;
+mod meta;
 mod player;
 mod quality;
 mod recorder;

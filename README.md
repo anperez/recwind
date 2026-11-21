@@ -108,8 +108,10 @@ needed. The release binary is about 12 MB.
    folder button opens the destination folder in your file manager.
 4. Press **Record**. Use **Pause** and **Resume** freely, then **Stop** when you are done. Next to the clock
    you see the **size of the file** as it grows.
-5. The **maximum duration** box (default 240 min) stops the recording automatically.
-6. When you stop, the film-strip button opens the recording in the editor.
+5. Recordings carry a **date** tag (when they started) and, if you chose the file name yourself, a **title**
+   with that name. Temporary recordings have no title, since their name is just a timestamp.
+6. The **maximum duration** box (default 240 min) stops the recording automatically.
+7. When you stop, the film-strip button opens the recording in the editor.
 
 | Key | Action |
 |---|---|
@@ -194,6 +196,10 @@ export. Two modes:
 - **One file per clip**, named after the clip (`Wedding.mp4`). Clips without a name become
   `<source>-03.mp4`. Repeated names get a suffix, and characters that are not valid in file names are
   replaced.
+
+If the video is a single clip with a name (one clip in the file, or one file per clip), that name is proposed
+as the file name and written as the **title** tag; the **date** tag is the one of the original recording.
+A joined video has no title.
 
 Clips are always re-encoded, with the quality profile you choose in the dialog (the one from the settings
 by default). The cuts are frame-exact and audio/video sync is preserved. Re-encoding is typically many

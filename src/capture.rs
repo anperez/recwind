@@ -10,6 +10,7 @@ use crate::audio::Shared as AudioShared;
 use crate::devices::{audio_input_args, input_args, CaptureConfig};
 use crate::ffmpeg::find_ffmpeg;
 use crate::i18n::tr;
+use crate::meta::Tags;
 use crate::quality::{Encoding, CAPTURE_FRAG_DURATION, CAPTURE_MOVFLAGS};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -89,7 +90,14 @@ impl Proc {
 }
 
 /// The ffmpeg arguments: record to `out` (if given) with `enc`, and always send the preview to `port`.
-pub fn build_args(inputs: Vec<String>, out: Option<&Path>, max_s: Option<u64>, enc: &Encoding, port: u16) -> Vec<String> {
+pub fn build_args(
+    inputs: Vec<String>,
+    out: Option<&Path>,
+    max_s: Option<u64>,
+    enc: &Encoding,
+    tags: &Tags,
+    port: u16,
+) -> Vec<String> {
     let pv = format!("fps={PV_FPS},scale={PV_W}:{PV_H},format=rgb24[pvo]");
     // The recording's own filter (if the profile has one) only touches the recording, not the preview.
     let graph = match (out.is_some(), &enc.filter) {
@@ -105,6 +113,7 @@ pub fn build_args(inputs: Vec<String>, out: Option<&Path>, max_s: Option<u64>, e
     if let Some(out) = out {
         args.extend(["-map", "[rec]", "-map", "1:a"].map(String::from));
         args.extend(enc.args.iter().cloned());
+        args.extend(tags.args());
         // after the user's options, so it always wins: a recording must survive a power cut
         args.extend(["-movflags".to_string(), CAPTURE_MOVFLAGS.to_string()]);
         args.extend(["-frag_duration".to_string(), CAPTURE_FRAG_DURATION.to_string()]);
@@ -158,7 +167,7 @@ impl Capture {
     pub fn run(&mut self, cfg: &CaptureConfig, out: Option<&Path>, max_s: Option<u64>) -> Result<(), String> {
         let inputs = input_args(cfg)?;
         self.ensure_monitor(cfg);
-        self.run_with_inputs(inputs, out, max_s, &cfg.encoding)
+        self.run_with_inputs(inputs, out, max_s, &cfg.encoding, &cfg.tags)
     }
 
     /// Like `run`, with the ffmpeg input arguments given (input 0 = video, input 1 = audio).
@@ -168,10 +177,11 @@ impl Capture {
         out: Option<&Path>,
         max_s: Option<u64>,
         enc: &Encoding,
+        tags: &Tags,
     ) -> Result<(), String> {
         self.stop();
         let ffmpeg = self.ffmpeg.clone().ok_or_else(|| tr("ffmpeg was not found in PATH").to_string())?;
-        let args = build_args(inputs, out, max_s, enc, self.port);
+        let args = build_args(inputs, out, max_s, enc, tags, self.port);
         let mut cmd = Command::new(ffmpeg);
         cmd.args(args);
         self.proc = Some(spawn_logged(cmd).map_err(|e| e.to_string())?);
@@ -300,7 +310,7 @@ mod tests {
     fn preview_delivers_frames() {
         need_ffmpeg!();
         let mut c = Capture::new(noop(), None).unwrap();
-        c.run_with_inputs(fake_inputs(), None, None, &Encoding::default()).unwrap();
+        c.run_with_inputs(fake_inputs(), None, None, &Encoding::default(), &Tags::default()).unwrap();
         let n = wait_frames(&c, 8, 30);
         c.stop();
         assert!(n >= 8, "only {n} preview frames arrived");
@@ -312,7 +322,7 @@ mod tests {
         let d = temp_dir("rec");
         let out = d.join("tape.part1.mp4");
         let mut c = Capture::new(noop(), None).unwrap();
-        c.run_with_inputs(fake_inputs(), Some(&out), None, &Encoding::default()).unwrap();
+        c.run_with_inputs(fake_inputs(), Some(&out), None, &Encoding::default(), &Tags::default()).unwrap();
         let n = wait_frames(&c, 8, 30);
         assert!(c.poll_exit().is_none());
         c.stop(); // graceful: the MP4 must be finalized
@@ -324,12 +334,27 @@ mod tests {
     }
 
     #[test]
+    fn the_recording_carries_its_title_and_date() {
+        need_ffmpeg!();
+        let d = temp_dir("rec-tags");
+        let out = d.join("tape.mp4");
+        let tags = Tags::new(Some("Holidays 1994"), Some("2026-11-21T15:30:00+01:00".into()));
+        let mut c = Capture::new(noop(), None).unwrap();
+        c.run_with_inputs(fake_inputs(), Some(&out), None, &Encoding::default(), &tags).unwrap();
+        wait_frames(&c, 8, 30);
+        c.stop();
+        assert_eq!(crate::ffmpeg::read_tag(&out, "title").as_deref(), Some("Holidays 1994"));
+        assert_eq!(crate::ffmpeg::read_tag(&out, "date").as_deref(), Some("2026-11-21T15:30:00+01:00"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn the_time_limit_ends_ffmpeg_and_is_reported() {
         need_ffmpeg!();
         let d = temp_dir("limit");
         let out = d.join("lim.mp4");
         let mut c = Capture::new(noop(), None).unwrap();
-        c.run_with_inputs(fake_inputs(), Some(&out), Some(2), &Encoding::default()).unwrap();
+        c.run_with_inputs(fake_inputs(), Some(&out), Some(2), &Encoding::default(), &Tags::default()).unwrap();
         let mut exit = None;
         for _ in 0..600 {
             exit = c.poll_exit();
@@ -352,7 +377,7 @@ mod tests {
         need_ffmpeg!();
         let mut c = Capture::new(noop(), None).unwrap();
         let bad = ["-f", "v4l2", "-i", "/dev/does-not-exist", "-f", "lavfi", "-i", "anullsrc"].map(String::from).to_vec();
-        c.run_with_inputs(bad, None, None, &Encoding::default()).unwrap();
+        c.run_with_inputs(bad, None, None, &Encoding::default(), &Tags::default()).unwrap();
         let mut exit = None;
         for _ in 0..300 {
             exit = c.poll_exit();
@@ -431,8 +456,15 @@ mod tests {
     // ---- quality profiles
 
     fn args_text(enc: &Encoding, out: Option<&Path>) -> String {
-        build_args(vec!["-f".into(), "lavfi".into(), "-i".into(), "x".into(), "-i".into(), "y".into()], out, None, enc, 9999)
-            .join(" ")
+        build_args(
+            vec!["-f".into(), "lavfi".into(), "-i".into(), "x".into(), "-i".into(), "y".into()],
+            out,
+            None,
+            enc,
+            &Tags::default(),
+            9999,
+        )
+        .join(" ")
     }
 
     #[test]
@@ -481,7 +513,7 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        c.run_with_inputs(inputs, Some(&out), Some(3), enc).unwrap();
+        c.run_with_inputs(inputs, Some(&out), Some(3), enc, &Tags::default()).unwrap();
         let end = Instant::now() + Duration::from_secs(300);
         let exit = loop {
             if let Some(e) = c.poll_exit() {
