@@ -49,7 +49,7 @@ cargo build --release --target x86_64-apple-darwin
 mkdir -p target/universal
 lipo -create -output target/universal/recwind \
   target/aarch64-apple-darwin/release/recwind target/x86_64-apple-darwin/release/recwind
-packaging/macos/build-app.sh 0.1.0 target/universal/recwind     # -> dist/Recwind-0.1.0-macos.dmg
+packaging/macos/build-app.sh 1.0.0 target/universal/recwind     # -> dist/Recwind-1.0.0-macos.dmg
 ```
 
 This makes a universal app (Apple Silicon and Intel) without ffmpeg, which then uses the one from Homebrew
@@ -241,7 +241,7 @@ To see the interface without a display, build with `--features screenshot` and r
 
 ## Releases
 
-Pushing a tag like `v0.1.0` runs `.forgejo/workflows/release.yml`, which builds the packages and
+Pushing a tag like `v1.0.0` runs `.forgejo/workflows/release.yml`, which builds the packages and
 attaches them to a release on Forgejo. The tag must match the version in `Cargo.toml`.
 
 - **Linux** tarballs (with and without ffmpeg) build on a normal `ubuntu-latest` runner. The architecture is
