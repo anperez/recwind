@@ -595,7 +595,14 @@ impl EditorView {
                     return; // closed
                 }
                 ui::dialog(ctx, "export-progress", tr("Exporting…"), 400.0, |ui| {
-                    ui.add(egui::ProgressBar::new(shown).show_percentage().desired_height(14.0).animate(result.is_none()));
+                    // tall enough that the percentage has air above and below it
+                    let percent = format!("{}%", (shown * 100.0).round() as u32);
+                    ui.add(
+                        egui::ProgressBar::new(shown)
+                            .desired_height(28.0)
+                            .fill(ui::ACCENT)
+                            .text(egui::RichText::new(percent).size(14.5).strong().color(egui::Color32::WHITE)),
+                    );
                     ui.add_space(8.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if result.is_none() && ui::secondary_button(ui, tr("Cancel")).clicked() {
@@ -656,6 +663,11 @@ impl EditorView {
 
 #[cfg(feature = "screenshot")]
 impl EditorView {
+    /// Dev only: show the progress dialog at 42%.
+    pub fn demo_progress(&mut self) {
+        self.export = Export::Running(export::ExportHandle::fake(0.42));
+    }
+
     /// Dev only: a small editing session for screenshots.
     pub fn demo_setup(&mut self) {
         let d = self.edit.duration;

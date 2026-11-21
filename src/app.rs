@@ -318,6 +318,11 @@ impl App {
             Some(Step::Dialog(name)) => match name.as_str() {
                 "settings" => self.open_settings(),
                 "close" => self.dialog = None,
+                "progress" => {
+                    if let Some(e) = self.editor.as_mut() {
+                        e.demo_progress();
+                    }
+                }
                 "export" => {
                     if let Some(e) = self.editor.as_mut() {
                         e.open_export();

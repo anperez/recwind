@@ -93,6 +93,12 @@ pub struct ExportHandle {
 }
 
 impl ExportHandle {
+    /// Dev only: a handle that never finishes, stuck at `progress`, to look at the progress dialog.
+    #[cfg(feature = "screenshot")]
+    pub fn fake(progress: f32) -> ExportHandle {
+        ExportHandle { state: Arc::new(Mutex::new(State { progress, result: None })), cancel: Arc::new(AtomicBool::new(false)) }
+    }
+
     pub fn progress(&self) -> f32 {
         self.state.lock().unwrap().progress
     }
