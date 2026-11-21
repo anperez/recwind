@@ -50,7 +50,20 @@ nothing. If the disk image was built without ffmpeg, install it with `brew insta
 ### Building the macOS app
 
 The pipeline does not build the macOS app (it has no macOS runner), but you can build it on any Mac. You
-need the Xcode command line tools (`xcode-select --install`) and [rustup](https://rustup.rs):
+need the Xcode command line tools (`xcode-select --install`), [rustup](https://rustup.rs) and ffmpeg
+(`brew install ffmpeg`, which the app uses to record and export).
+
+**For your own Mac** (the simple way; it builds for the machine you are on, so no target is needed):
+
+```sh
+cargo build --release
+packaging/macos/build-app.sh 1.0.1 target/release/recwind     # -> dist/Recwind-1.0.1-macos.dmg
+open dist/Recwind.app
+```
+
+**To share it** with both kinds of Mac, build a universal app (Apple Silicon and Intel). This needs the other
+target installed first, and it is the step that fails with `can't find crate for core` / `the x86_64-apple-darwin
+target may not be installed` if you skip it:
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -59,14 +72,16 @@ cargo build --release --target x86_64-apple-darwin
 mkdir -p target/universal
 lipo -create -output target/universal/recwind \
   target/aarch64-apple-darwin/release/recwind target/x86_64-apple-darwin/release/recwind
-packaging/macos/build-app.sh 1.0.1 target/universal/recwind     # -> dist/Recwind-1.0.1-macos.dmg
+packaging/macos/build-app.sh 1.0.1 target/universal/recwind
 ```
 
-This makes a universal app (Apple Silicon and Intel) without ffmpeg, which then uses the one from Homebrew
-(`brew install ffmpeg`). To bundle ffmpeg, pass a folder with static `ffmpeg` and `ffprobe` builds that
-include libx264 as the third argument of `build-app.sh`. For just your own Mac, build the one target you need
-and skip `lipo`. As said above, the app is not signed with a Developer ID, so the first launch needs
-right-click > **Open**.
+`rustup target add` only works with a Rust installed by rustup. If `which cargo` points to Homebrew
+(`/opt/homebrew/bin/cargo`), that Rust has no cross targets and the command does nothing useful: install
+rustup (`brew install rustup`, or from rustup.rs) and make sure `~/.cargo/bin` comes first in your `PATH`.
+
+Neither way includes ffmpeg in the app, which then uses the one from Homebrew. To bundle it, pass a folder with
+static `ffmpeg` and `ffprobe` builds that include libx264 as the third argument of `build-app.sh`. The app is
+not signed with a Developer ID, so the first launch needs right-click > **Open**.
 
 ### Building the Flatpak
 
