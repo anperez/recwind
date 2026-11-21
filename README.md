@@ -25,6 +25,10 @@ Pick one. All of them need nothing else except where noted.
 | **Tarball** `recwind-<version>-linux-x86_64.tar.gz` | Linux | `ffmpeg` installed (`apt install ffmpeg`, `dnf install ffmpeg`). About 5 MB. |
 | **Disk image** `Recwind-<version>-macos.dmg` | macOS | Not published yet: [build it yourself](#building-the-macos-app). |
 
+The Linux binaries are built on Ubuntu 22.04, so they run on any distribution with glibc 2.35 or newer
+(Ubuntu 22.04+, Debian 12+, Fedora 36+). They need the ALSA library to play audio, which almost every desktop
+has (`libasound2` on Debian and Ubuntu, `alsa-lib` on Fedora).
+
 Get them from the project's Releases page. For a tarball, unpack it and run `./install.sh` to install for
 your user (no root needed), or just run `./recwind` from the folder.
 

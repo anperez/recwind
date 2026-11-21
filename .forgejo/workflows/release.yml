@@ -32,19 +32,29 @@ jobs:
   linux:
     needs: release
     runs-on: ubuntu-latest
+    # Built on an old Ubuntu on purpose: a binary needs at least the glibc it was linked against, and the
+    # runner's own image is very recent (the first 1.0.0 needed glibc 2.43, which most machines do not have).
+    # Ubuntu 22.04 has glibc 2.35, so the result runs on Ubuntu 22.04+, Debian 12+, Fedora 36+ and similar.
+    container:
+      image: docker.gitea.com/runner-images:ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: System packages
         run: packaging/ci/install-linux-deps.sh
       - name: Rust
         run: packaging/ci/install-rust.sh
+      - name: Static ffmpeg to bundle (GPL build with x264 and PulseAudio)
+        # also checks that it can capture (V4L2, PulseAudio) and encode (x264, AAC), and says which is missing
+        run: |
+          packaging/ci/fetch-ffmpeg.sh /tmp/ffmpeg
+          # the tests then run against the same ffmpeg that is shipped, not the old one from the distribution
+          echo "/tmp/ffmpeg/bin" >> "$GITHUB_PATH"
       - name: Test
         run: . "$HOME/.cargo/env" && cargo test --release -- --test-threads=4
       - name: Build
         run: . "$HOME/.cargo/env" && cargo build --release
-      - name: Static ffmpeg to bundle (GPL build with x264 and PulseAudio)
-        # also checks that it can capture (V4L2, PulseAudio) and encode (x264, AAC), and says which is missing
-        run: packaging/ci/fetch-ffmpeg.sh /tmp/ffmpeg
+      - name: The binary must run on machines with an older glibc
+        run: packaging/ci/check-glibc.sh target/release/recwind 2.35
       - name: Packages
         run: |
           version="${TAG#v}"
