@@ -32,7 +32,7 @@ impl Dev {
     }
 
     pub fn step(&mut self, ctx: &Context) -> Option<Step> {
-        let Some(path) = self.path.clone() else { return None };
+        let path = self.path.clone()?;
         self.frames += 1;
         ctx.request_repaint();
         let mut out = None;
