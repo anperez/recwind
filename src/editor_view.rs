@@ -7,9 +7,10 @@ use crate::editlist::EditList;
 use crate::export::{self, ExportHandle, Job};
 use crate::ffmpeg::{probe, MediaInfo};
 use crate::i18n::{tr, trf};
-use crate::icons::{icon_button, icon_image};
+use crate::icons::icon_button;
 use crate::player::{Player, Thumbs};
 use crate::timeline::{self, clip_label, fmt_time, TimelineState, N_THUMBS};
+use crate::ui;
 use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, TextureHandle, TextureOptions, Ui};
 use std::path::{Path, PathBuf};
 
@@ -83,40 +84,73 @@ enum DialogResult {
 }
 
 fn export_dialog_ui(ctx: &Context, d: &mut ExportDialog) -> DialogResult {
-    let mut result = DialogResult::Open;
-    egui::Modal::new(egui::Id::new("export-dialog")).show(ctx, |ui| {
-        ui.set_width(560.0);
-        ui.heading(tr("Export"));
-        ui.label(tr("Choose the clips to export. Double-click a name to rename it."));
-        ui.add_space(4.0);
-        egui::Grid::new("export-rows").num_columns(3).striped(true).show(ui, |ui| {
-            for row in d.rows.iter_mut() {
-                ui.checkbox(&mut row.checked, "");
-                ui.add_sized([380.0, 22.0], egui::TextEdit::singleline(&mut row.name));
-                ui.label(RichText::new(fmt_time(row.duration, true)).monospace());
-                ui.end_row();
-            }
-        });
-        ui.add_space(6.0);
-        let many = d.rows.len() > 1;
-        ui.radio_value(
-            &mut d.separate,
-            false,
-            tr(if many { "Join the selected clips into one video" } else { "Export the clip" }),
-        );
-        if many {
-            ui.radio_value(&mut d.separate, true, tr("One file per clip, named after the clip"));
-        }
-        ui.add_space(4.0);
-        let separate = d.is_separate();
+    let selected = d.selected().len();
+    let total = d.rows.len();
+    let selected_secs: f64 = d.rows.iter().filter(|r| r.checked).map(|r| r.duration).sum();
+    let separate = d.is_separate();
+    let preview: Vec<String> = if separate {
+        d.outputs().iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect()
+    } else {
+        vec![]
+    };
+
+    let answer = ui::dialog(ctx, "export-dialog", tr("Export"), 620.0, |ui| {
+        ui::note(ui, tr("Choose the clips to export. You can rename them here."));
+
         ui.horizontal(|ui| {
-            ui.label(tr(if separate { "Folder:" } else { "File:" }));
-            let width = ui.available_width() - 40.0;
+            ui::section(ui, tr("Clips"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let summary = trf(
+                    "{n} of {total} selected · {dur}",
+                    &[("n", selected.to_string()), ("total", total.to_string()), ("dur", fmt_time(selected_secs, false))],
+                );
+                ui.label(RichText::new(summary).weak().size(13.0));
+            });
+        });
+        // the list sits on a slightly raised surface so the name boxes (darker) read as text fields
+        egui::Frame::NONE
+            .fill(ui.visuals().widgets.noninteractive.weak_bg_fill)
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                    for row in d.rows.iter_mut() {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut row.checked, "");
+                            let w = ui.available_width() - 110.0;
+                            ui.add_sized(
+                                [w, 28.0],
+                                egui::TextEdit::singleline(&mut row.name).margin(egui::Margin::symmetric(8, 4)),
+                            );
+                            // a fixed-width, right-aligned column so the times line up
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(100.0, 28.0),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(RichText::new(fmt_time(row.duration, true)).monospace().weak());
+                                },
+                            );
+                        });
+                    }
+                });
+            });
+
+        if total > 1 {
+            ui::section(ui, tr("Save as"));
+            ui.radio_value(&mut d.separate, false, tr("Join the selected clips into one video"));
+            ui.radio_value(&mut d.separate, true, tr("One file per clip, named after the clip"));
+            if separate && !preview.is_empty() {
+                ui::note(ui, &trf("Files: {names}", &[("names", preview.join(", "))]));
+            }
+        }
+
+        ui::section(ui, tr(if separate { "Folder" } else { "File" }));
+        ui.horizontal(|ui| {
+            let width = ui.available_width() - 130.0;
             let text = if separate { &mut d.dir } else { &mut d.file };
-            ui.add(egui::TextEdit::singleline(text).desired_width(width));
-            if icon_button(ui, "folder", 20.0, None, d.pick.is_none(), tr(if separate { "Choose folder" } else { "Export as" }))
-                .clicked()
-            {
+            ui.add_sized([width, 30.0], egui::TextEdit::singleline(text));
+            if ui::icon_text_button(ui, "folder", tr("Browse…"), d.pick.is_none()).clicked() {
                 let repaint = repaint_fn(ui.ctx());
                 d.pick = Some(if separate {
                     dialogs::pick_folder(Some(PathBuf::from(&d.dir)), repaint)
@@ -131,20 +165,12 @@ fn export_dialog_ui(ctx: &Context, d: &mut ExportDialog) -> DialogResult {
                 });
             }
         });
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(tr("Cuts are exact: the clips are re-encoded with the same quality as the capture (CRF 16).")).weak(),
-        );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!d.selected().is_empty(), egui::Button::new(tr("OK"))).clicked() {
-                result = DialogResult::Ok;
-            }
-            if ui.button(tr("Cancel")).clicked() {
-                result = DialogResult::Cancel;
-            }
-        });
+        ui.add_space(2.0);
+        ui::note(ui, tr("Cuts are exact: the clips are re-encoded with the same quality as the capture (CRF 16)."));
+
+        ui::button_row(ui, tr("Cancel"), tr("Export"), selected > 0)
     });
+
     // result of the browse button
     if let Some(rx) = &d.pick {
         if let Ok(res) = rx.try_recv() {
@@ -161,7 +187,11 @@ fn export_dialog_ui(ctx: &Context, d: &mut ExportDialog) -> DialogResult {
             }
         }
     }
-    result
+    match answer {
+        Some(true) => DialogResult::Ok,
+        Some(false) => DialogResult::Cancel,
+        None => DialogResult::Open,
+    }
 }
 
 enum Export {
@@ -490,11 +520,7 @@ impl EditorView {
                 }
                 ui.label(text);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let c = ui.visuals().text_color();
-                    let resp = ui.add(egui::Button::image_and_text(
-                        icon_image("export", c).fit_to_exact_size(egui::vec2(18.0, 18.0)),
-                        tr("Export…"),
-                    ));
+                    let resp = ui::primary_icon_button(ui, "export", tr("Export…"), true);
                     if resp.on_hover_text("Ctrl+E").clicked() {
                         self.open_export();
                     }
@@ -539,20 +565,10 @@ impl EditorView {
                 DialogResult::Ok => self.start_export(d, ctx),
             },
             Export::Confirm { jobs, existing } => {
-                let mut answer = None;
-                egui::Modal::new(egui::Id::new("export-overwrite")).show(ctx, |ui| {
-                    ui.heading(tr("Overwrite"));
+                let answer = ui::dialog(ctx, "export-overwrite", tr("Overwrite"), 520.0, |ui| {
                     let files = existing.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
                     ui.label(trf("Already exists:\n{files}\nOverwrite?", &[("files", files)]));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(tr("Yes")).clicked() {
-                            answer = Some(true);
-                        }
-                        if ui.button(tr("No")).clicked() {
-                            answer = Some(false);
-                        }
-                    });
+                    ui::button_row(ui, tr("Cancel"), tr("Overwrite"), true)
                 });
                 match answer {
                     Some(true) => self.export = Export::Running(export::start(jobs, repaint_fn(ctx))),
@@ -570,26 +586,23 @@ impl EditorView {
                         }
                     }
                 } else {
-                    egui::Modal::new(egui::Id::new("export-progress")).show(ctx, |ui| {
-                        ui.set_width(360.0);
-                        ui.heading(tr("Exporting…"));
-                        ui.add(egui::ProgressBar::new(h.progress()).show_percentage());
+                    ui::dialog(ctx, "export-progress", tr("Exporting…"), 400.0, |ui| {
+                        ui.add(egui::ProgressBar::new(h.progress()).show_percentage().desired_height(14.0));
                         ui.add_space(8.0);
-                        if ui.button(tr("Cancel")).clicked() {
-                            h.cancel();
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui::secondary_button(ui, tr("Cancel")).clicked() {
+                                h.cancel();
+                            }
+                        });
                     });
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     self.export = Export::Running(h);
                 }
             }
             Export::Failed(msg) => {
-                let mut close = false;
-                egui::Modal::new(egui::Id::new("export-failed")).show(ctx, |ui| {
-                    ui.heading(tr("Export"));
+                let close = ui::dialog(ctx, "export-failed", tr("Export"), 480.0, |ui| {
                     ui.label(&msg);
-                    ui.add_space(8.0);
-                    close = ui.button(tr("OK")).clicked();
+                    ui::ok_row(ui, tr("OK"))
                 });
                 if !close {
                     self.export = Export::Failed(msg);
@@ -743,7 +756,7 @@ mod tests {
             panic!("the export dialog should be open");
         }
         h.run_steps(3);
-        h.get_by_label("OK").click();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
         h.run_steps(5);
 
         // wait for the export to finish
@@ -781,11 +794,11 @@ mod tests {
             dlg.file = target.display().to_string();
         }
         h.run_steps(3);
-        h.get_by_label("OK").click();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
         h.run_steps(5);
         assert!(matches!(view(&mut h).export, Export::Confirm { .. }), "it should ask first");
         assert_eq!(std::fs::read(&target).unwrap(), b"already here", "nothing is overwritten before the answer");
-        h.get_by_label("No").click();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
         h.run_steps(5);
         assert!(matches!(view(&mut h).export, Export::None));
         assert_eq!(std::fs::read(&target).unwrap(), b"already here");

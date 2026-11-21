@@ -8,7 +8,7 @@ use eframe::egui::{self, Context, UserData, ViewportCommand};
 #[derive(PartialEq, Clone, Debug)]
 pub enum Step {
     Demo,
-    /// open a dialog by name: "export" or "settings"
+    /// open a dialog by name ("export" or "settings"), or "close" to close the settings dialog
     Dialog(String),
 }
 

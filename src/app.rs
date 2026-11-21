@@ -6,9 +6,10 @@ use crate::devices::{self, Device};
 use crate::dialogs::{self, Pick};
 use crate::editor_view::EditorView;
 use crate::i18n::{self, tr};
-use crate::icons::icon_toggle;
+use crate::icons::icon_button;
 use crate::settings::{self, Settings};
-use eframe::egui::{self, Context, Key, Modifiers, Ui};
+use crate::ui;
+use eframe::egui::{self, Context, Key, Modifiers, RichText, Ui};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -46,6 +47,7 @@ pub struct App {
 impl App {
     pub fn new(ctx: &Context, open: Option<PathBuf>) -> Self {
         egui_extras::install_image_loaders(ctx);
+        ui::apply_style(ctx);
         let settings = settings::load();
         i18n::set(i18n::resolve(&settings.language));
         let (audio, audio_err) = match AudioOut::new() {
@@ -81,6 +83,7 @@ impl App {
             Ok(e) => {
                 self.editor = Some(e);
                 self.tab = Tab::Editor;
+                self.status.clear();
             }
             Err(e) => self.status = e,
         }
@@ -104,52 +107,62 @@ impl App {
 
     fn settings_ui(&mut self, ctx: &Context) {
         let Some(d) = self.dialog.as_mut() else { return };
-        let mut result: Option<bool> = None;
-        egui::Modal::new(egui::Id::new("settings")).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.heading(tr("Capture settings"));
-            ui.add_space(6.0);
-            egui::Grid::new("settings-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label(tr("Video input:"));
-                device_combo(ui, "video", &d.video, &mut d.value.video);
-                ui.end_row();
-                ui.label(tr("Audio input:"));
-                device_combo(ui, "audio", &d.audio, &mut d.value.audio);
-                ui.end_row();
-                ui.label(tr("Tape standard:"));
-                egui::ComboBox::from_id_salt("standard").selected_text(d.value.standard.clone()).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.value.standard, "PAL".to_string(), "PAL");
-                    ui.selectable_value(&mut d.value.standard, "NTSC".to_string(), "NTSC");
-                });
-                ui.end_row();
-                ui.label(tr("Language:"));
-                // language names are written in their own language, so they can always be found
-                let shown = match d.value.language.as_str() {
-                    "en" => "English".to_string(),
-                    "es" => "Español".to_string(),
-                    _ => tr("System default").to_string(),
-                };
-                egui::ComboBox::from_id_salt("language").selected_text(shown).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.value.language, "auto".to_string(), tr("System default"));
-                    ui.selectable_value(&mut d.value.language, "en".to_string(), "English");
-                    ui.selectable_value(&mut d.value.language, "es".to_string(), "Español");
-                });
-                ui.end_row();
-            });
-            ui.add_space(10.0);
+        let answer = ui::dialog(ctx, "settings", tr("Capture settings"), 480.0, |ui| {
+            ui::note(ui, tr("Choose your capture card. You only need to do this once."));
+            ui.add_space(4.0);
+
+            ui::section(ui, tr("Video input"));
             ui.horizontal(|ui| {
-                if ui.button(tr("OK")).clicked() {
-                    result = Some(true);
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    result = Some(false);
+                let width = ui.available_width() - 44.0;
+                device_combo(ui, "video", &d.video, &mut d.value.video, width);
+                if icon_button(ui, "refresh", 18.0, None, true, tr("Refresh the device list")).clicked() {
+                    d.video = devices::video_devices();
+                    d.audio = devices::audio_devices();
                 }
             });
+            if d.video.is_empty() {
+                ui::note(ui, tr("No capture device found. Connect the card and press the refresh button."));
+            }
+
+            ui::section(ui, tr("Audio input"));
+            let width = ui.available_width();
+            device_combo(ui, "audio", &d.audio, &mut d.value.audio, width);
+
+            ui::section(ui, tr("Tape standard"));
+            ui.horizontal(|ui| {
+                for s in ["PAL", "NTSC"] {
+                    let on = d.value.standard == s;
+                    let text =
+                        RichText::new(s).size(14.5).color(if on { egui::Color32::WHITE } else { ui.visuals().text_color() });
+                    let b = egui::Button::new(text)
+                        .fill(if on { ui::ACCENT } else { ui.visuals().widgets.inactive.weak_bg_fill })
+                        .min_size(egui::vec2(84.0, 30.0));
+                    if ui.add(b).clicked() {
+                        d.value.standard = s.to_string();
+                    }
+                }
+            });
+            ui::note(ui, tr("PAL: Europe and most of the world. NTSC: North America and Japan."));
+
+            ui::section(ui, tr("Language"));
+            // language names are written in their own language, so they can always be found
+            let shown = match d.value.language.as_str() {
+                "en" => "English".to_string(),
+                "es" => "Español".to_string(),
+                _ => tr("System default").to_string(),
+            };
+            egui::ComboBox::from_id_salt("language").width(220.0).selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut d.value.language, "auto".to_string(), tr("System default"));
+                ui.selectable_value(&mut d.value.language, "en".to_string(), "English");
+                ui.selectable_value(&mut d.value.language, "es".to_string(), "Español");
+            });
+
+            ui::button_row(ui, tr("Cancel"), tr("Save"), true)
         });
-        if let Some(ok) = result {
+        if let Some(save) = answer {
             let value = d.value.clone();
             self.dialog = None;
-            if ok {
+            if save {
                 self.apply_settings(value);
             }
         }
@@ -159,23 +172,24 @@ impl App {
         let ctx = ui.ctx().clone();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button(tr("&File").replace('&', ""), |ui| {
-                if ui.button(format!("{}  Ctrl+O", tr("Open for editing…"))).clicked() {
+                if ui.button(format!("{}    Ctrl+O", tr("Open for editing…"))).clicked() {
                     self.choose_file(&ctx);
                     ui.close();
                 }
-                if ui.button(format!("{}  Ctrl+,", tr("Capture settings…"))).clicked() {
+                if ui.button(format!("{}    Ctrl+,", tr("Capture settings…"))).clicked() {
                     self.open_settings();
                     ui.close();
                 }
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_toggle(ui, "film", 20.0, self.tab == Tab::Editor, tr("Editor")).clicked() && self.editor.is_some() {
-                    self.tab = Tab::Editor;
-                }
-                if icon_toggle(ui, "camera", 20.0, self.tab == Tab::Capture, tr("Capture")).clicked() {
-                    self.tab = Tab::Capture;
-                }
-            });
+            ui.separator();
+            if ui::tab(ui, "camera", tr("Capture"), self.tab == Tab::Capture, true, "").clicked() {
+                self.tab = Tab::Capture;
+            }
+            let has_editor = self.editor.is_some();
+            let tip = if has_editor { "" } else { tr("Open a video to edit it (Ctrl+O)") };
+            if ui::tab(ui, "film", tr("Editor"), self.tab == Tab::Editor, has_editor, tip).clicked() {
+                self.tab = Tab::Editor;
+            }
         });
     }
 
@@ -193,15 +207,13 @@ impl App {
     }
 }
 
-fn device_combo(ui: &mut Ui, id: &str, list: &[Device], value: &mut String) {
-    let selected = list.iter().find(|d| d.value == *value).map(|d| d.label.clone()).unwrap_or_else(|| {
-        if value.is_empty() {
-            String::new()
-        } else {
-            value.clone()
-        }
-    });
-    egui::ComboBox::from_id_salt(id).width(300.0).selected_text(selected).show_ui(ui, |ui| {
+fn device_combo(ui: &mut Ui, id: &str, list: &[Device], value: &mut String, width: f32) {
+    let selected = match list.iter().find(|d| d.value == *value) {
+        Some(d) => d.label.clone(),
+        None if value.is_empty() => tr("Choose…").to_string(),
+        None => format!("{} ({value})", tr("not connected")),
+    };
+    egui::ComboBox::from_id_salt(id).width(width).selected_text(selected).show_ui(ui, |ui| {
         for d in list {
             ui.selectable_value(value, d.value.clone(), &d.label);
         }
@@ -272,7 +284,7 @@ impl eframe::App for App {
             _ => self.capture.status.clone(),
         };
         egui::Panel::bottom("status").show_inside(ui, |ui| {
-            ui.label(if self.status.is_empty() { status } else { self.status.clone() });
+            ui.label(RichText::new(if self.status.is_empty() { status } else { self.status.clone() }).size(13.0));
         });
 
         let mut action = None;
@@ -287,6 +299,7 @@ impl eframe::App for App {
         }
 
         self.settings_ui(&ctx);
+
         #[cfg(feature = "screenshot")]
         self.dev_step(&ctx);
     }
@@ -304,6 +317,7 @@ impl App {
             }
             Some(Step::Dialog(name)) => match name.as_str() {
                 "settings" => self.open_settings(),
+                "close" => self.dialog = None,
                 "export" => {
                     if let Some(e) = self.editor.as_mut() {
                         e.open_export();
@@ -313,5 +327,86 @@ impl App {
             },
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::Harness;
+
+    fn harness() -> Harness<'static, Option<App>> {
+        let mut h = Harness::builder().with_step_dt(0.02).with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+            |ui, app: &mut Option<App>| {
+                let a = app.get_or_insert_with(|| {
+                    let mut a = App::new(ui.ctx(), None);
+                    // never touch the real settings file in a test
+                    a.settings = Settings::default();
+                    a
+                });
+                egui::Panel::top("menu").show_inside(ui, |ui| a.menu_bar(ui));
+                a.settings_ui(ui.ctx());
+            },
+            None,
+        );
+        h.run_steps(3);
+        h
+    }
+
+    fn app<'a>(h: &'a mut Harness<'static, Option<App>>) -> &'a mut App {
+        h.state_mut().as_mut().unwrap()
+    }
+
+    #[test]
+    fn the_editor_tab_is_disabled_until_a_video_is_open() {
+        let mut h = harness();
+        let editor = h.get_by_role_and_label(egui::accesskit::Role::Button, "Editor");
+        assert!(editor.accesskit_node().is_disabled(), "no video yet: the Editor tab should be disabled");
+        let capture = h.get_by_role_and_label(egui::accesskit::Role::Button, "Capture");
+        assert!(!capture.accesskit_node().is_disabled());
+        assert!(app(&mut h).tab == Tab::Capture);
+    }
+
+    #[test]
+    fn settings_close_with_cancel_or_escape_without_saving() {
+        let mut h = harness();
+        app(&mut h).settings.standard = "PAL".into();
+        app(&mut h).dialog = Some(SettingsDialog {
+            video: vec![],
+            audio: vec![],
+            value: Settings { standard: "NTSC".into(), ..Settings::default() },
+        });
+        h.run_steps(3);
+        assert!(h.query_by_label("Capture settings").is_some(), "the dialog should be showing");
+        assert!(
+            h.query_by_label("No capture device found. Connect the card and press the refresh button.").is_some(),
+            "it should explain that no device was found"
+        );
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+        h.run_steps(3);
+        assert!(app(&mut h).dialog.is_none());
+        assert_eq!(app(&mut h).settings.standard, "PAL", "Cancel must not change the settings");
+
+        app(&mut h).dialog = Some(SettingsDialog { video: vec![], audio: vec![], value: Settings::default() });
+        h.run_steps(3);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(app(&mut h).dialog.is_none(), "Esc closes the dialog");
+    }
+
+    #[test]
+    fn a_missing_device_is_shown_as_not_connected_not_as_a_raw_path() {
+        let mut h = harness();
+        let value = "/dev/video9".to_string();
+        app(&mut h).dialog =
+            Some(SettingsDialog { video: vec![], audio: vec![], value: Settings { video: value, ..Settings::default() } });
+        h.run_steps(3);
+        // a combo box exposes its current text as its value
+        let values: Vec<String> = h
+            .query_all_by_role(egui::accesskit::Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value().map(|v| v.to_string()))
+            .collect();
+        assert!(values.iter().any(|v| v == "not connected (/dev/video9)"), "combo boxes show: {values:?}");
     }
 }

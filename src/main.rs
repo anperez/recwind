@@ -19,6 +19,7 @@ mod settings;
 #[cfg(test)]
 mod testutil;
 mod timeline;
+mod ui;
 
 use eframe::egui;
 use std::path::PathBuf;

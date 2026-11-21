@@ -8,6 +8,7 @@ use crate::i18n::{tr, trf};
 use crate::icons::{icon_button, icon_toggle, RED};
 use crate::recorder::{self, Finalized};
 use crate::settings::Settings;
+use crate::ui;
 use eframe::egui::{self, Color32, Context, Key, RichText, TextureHandle, TextureOptions, Ui};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -445,14 +446,29 @@ impl CaptureView {
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
+            } else {
+                // nothing to show yet: say why, and what to do
+                let area = egui::Rect::from_center_size(rect.center(), egui::vec2(420.0, 120.0));
+                let mut child =
+                    ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)));
+                let grey = Color32::from_gray(170);
+                if Self::cfg(settings).is_complete() {
+                    child.label(RichText::new(tr("Waiting for video from the capture card…")).color(grey).size(16.0));
+                } else {
+                    child.label(RichText::new(tr("No capture card selected yet.")).color(grey).size(16.0));
+                    child.add_space(6.0);
+                    if ui::primary_button(&mut child, tr("Choose capture card…"), true).clicked() {
+                        action = Some(Action::OpenSettings);
+                    }
+                }
             }
         });
 
         if self.state == RecState::Finalizing {
-            egui::Modal::new(egui::Id::new("joining")).show(&ctx, |ui| {
+            ui::dialog(&ctx, "joining", tr("Joining segments…"), 340.0, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(tr("Joining segments…"));
+                    ui::note(ui, tr("This can take a while after a long recording."));
                 });
             });
         }
@@ -462,19 +478,9 @@ impl CaptureView {
 
     fn modals(&mut self, ctx: &Context, settings: &Settings) {
         if let Some(path) = self.ask_overwrite.clone() {
-            let mut answer = None;
-            egui::Modal::new(egui::Id::new("overwrite")).show(ctx, |ui| {
-                ui.heading(tr("Overwrite"));
+            let answer = ui::dialog(ctx, "overwrite", tr("Overwrite"), 460.0, |ui| {
                 ui.label(trf("{path} already exists. Overwrite?", &[("path", path.display().to_string())]));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Yes")).clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.button(tr("No")).clicked() {
-                        answer = Some(false);
-                    }
-                });
+                ui::button_row(ui, tr("Cancel"), tr("Overwrite"), true)
             });
             match answer {
                 Some(true) => {
@@ -488,29 +494,18 @@ impl CaptureView {
             }
         }
         if let Some(msg) = self.error.clone() {
-            egui::Modal::new(egui::Id::new("rec-error")).show(ctx, |ui| {
-                ui.heading(tr("Recording error"));
+            let done = ui::dialog(ctx, "rec-error", tr("Recording error"), 460.0, |ui| {
                 ui.label(msg);
-                ui.add_space(8.0);
-                if ui.button(tr("OK")).clicked() {
-                    self.error = None;
-                }
+                ui::ok_row(ui, tr("OK"))
             });
+            if done {
+                self.error = None;
+            }
         }
         if self.quit_requested {
-            let mut answer = None;
-            egui::Modal::new(egui::Id::new("quit")).show(ctx, |ui| {
-                ui.heading(tr("Quit"));
+            let answer = ui::dialog(ctx, "quit", tr("Quit"), 440.0, |ui| {
                 ui.label(tr("A recording is in progress. Stop and quit?"));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Yes")).clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.button(tr("No")).clicked() {
-                        answer = Some(false);
-                    }
-                });
+                ui::button_row(ui, tr("Cancel"), tr("Stop and quit"), true)
             });
             match answer {
                 Some(true) => {
@@ -672,5 +667,29 @@ mod tests {
         assert_eq!(v.state, RecState::Idle);
         v.shutdown();
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_empty_screen_offers_to_choose_a_capture_card() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_step_dt(0.02).with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+            |ui, st: &mut (Option<CaptureView>, Settings, Vec<bool>)| {
+                let view = st.0.get_or_insert_with(|| CaptureView::new(ui.ctx(), None));
+                if let Some(Action::OpenSettings) = view.show(ui, &st.1) {
+                    st.2.push(true);
+                }
+            },
+            (None, Settings::default(), vec![]),
+        );
+        h.run_steps(3);
+        assert!(h.query_by_label("No capture card selected yet.").is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Choose capture card…").click();
+        h.run_steps(3);
+        assert_eq!(h.state().2, [true], "the button should ask the app to open the settings");
+        // with a card chosen, it says it is waiting instead
+        h.state_mut().1 = Settings { video: "x".into(), audio: "y".into(), ..Settings::default() };
+        h.run_steps(3);
+        assert!(h.query_by_label("Waiting for video from the capture card…").is_some());
+        assert!(h.query_by_label("Choose capture card…").is_none());
     }
 }
