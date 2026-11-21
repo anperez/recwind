@@ -181,14 +181,26 @@ impl App {
 
     fn choose_file(&mut self, ctx: &Context) {
         if self.pick.is_none() {
-            let dir = self.capture.last_file.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).or_else(|| Some(capture_view::temp_dir()));
+            let dir = self
+                .capture
+                .last_file
+                .as_ref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf())
+                .or_else(|| Some(capture_view::temp_dir()));
             self.pick = Some(dialogs::pick_file(dir, ("Video", &["mp4", "mkv", "mov", "avi"]), capture_view::repaint_fn(ctx)));
         }
     }
 }
 
 fn device_combo(ui: &mut Ui, id: &str, list: &[Device], value: &mut String) {
-    let selected = list.iter().find(|d| d.value == *value).map(|d| d.label.clone()).unwrap_or_else(|| if value.is_empty() { String::new() } else { value.clone() });
+    let selected = list.iter().find(|d| d.value == *value).map(|d| d.label.clone()).unwrap_or_else(|| {
+        if value.is_empty() {
+            String::new()
+        } else {
+            value.clone()
+        }
+    });
     egui::ComboBox::from_id_salt(id).width(300.0).selected_text(selected).show_ui(ui, |ui| {
         for d in list {
             ui.selectable_value(value, d.value.clone(), &d.label);

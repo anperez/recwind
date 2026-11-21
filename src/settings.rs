@@ -60,7 +60,12 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let s = Settings { video: "/dev/video1".into(), audio: "alsa_input.x".into(), standard: "NTSC".into(), language: "es".into() };
+        let s = Settings {
+            video: "/dev/video1".into(),
+            audio: "alsa_input.x".into(),
+            standard: "NTSC".into(),
+            language: "es".into(),
+        };
         assert_eq!(parse(&serialize(&s)), s);
     }
 

@@ -32,13 +32,7 @@ pub struct EditList {
 
 impl EditList {
     pub fn new(duration: f64) -> Self {
-        EditList {
-            duration,
-            clips: vec![Clip::new(0.0, duration)],
-            undo: vec![],
-            redo: vec![],
-            pending: None,
-        }
+        EditList { duration, clips: vec![Clip::new(0.0, duration)], undo: vec![], redo: vec![], pending: None }
     }
 
     // ---- undo / redo

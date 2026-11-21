@@ -13,11 +13,17 @@ pub const RED: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
 fn body(name: &str) -> &'static str {
     match name {
         "record" => r#"<circle cx="12" cy="12" r="7" fill="{c}" stroke="none"/>"#,
-        "pause" => r#"<rect x="6" y="5" width="4" height="14" rx="1" fill="{c}"/><rect x="14" y="5" width="4" height="14" rx="1" fill="{c}"/>"#,
+        "pause" => {
+            r#"<rect x="6" y="5" width="4" height="14" rx="1" fill="{c}"/><rect x="14" y="5" width="4" height="14" rx="1" fill="{c}"/>"#
+        }
         "stop" => r#"<rect x="6" y="6" width="12" height="12" rx="2" fill="{c}"/>"#,
         "play" => r#"<path d="M8 5v14l11-7z" fill="{c}"/>"#,
-        "scissors" => r#"<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><path d="M14.8 14.8 20 20"/>"#,
-        "trash" => r#"<path d="M3 6h18"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/>"#,
+        "scissors" => {
+            r#"<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><path d="M14.8 14.8 20 20"/>"#
+        }
+        "trash" => {
+            r#"<path d="M3 6h18"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/>"#
+        }
         "crop" => r#"<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>"#,
         "mark-in" => r#"<path d="M8 4H5v16h3"/><path d="M11 12h9"/><path d="m16 8 4 4-4 4"/>"#,
         "mark-out" => r#"<path d="M16 4h3v16h-3"/><path d="M13 12H4"/><path d="m8 8-4 4 4 4"/>"#,
@@ -25,11 +31,15 @@ fn body(name: &str) -> &'static str {
         "folder" => r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#,
         "file" => r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>"#,
         "clock" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#,
-        "film" => r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 12h18M3 16h4M17 8h4M17 16h4"/>"#,
+        "film" => {
+            r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 12h18M3 16h4M17 8h4M17 16h4"/>"#
+        }
         "undo" => r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
         "redo" => r#"<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>"#,
         "pencil" => r#"<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>"#,
-        "settings" => r#"<path d="M4 6h10M18 6h2"/><path d="M4 12h4M12 12h8"/><path d="M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#,
+        "settings" => {
+            r#"<path d="M4 6h10M18 6h2"/><path d="M4 12h4M12 12h8"/><path d="M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#
+        }
         "volume" => r#"<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>"#,
         "volume-off" => r#"<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>"#,
         "camera" => r#"<path d="M23 7l-7 5 7 5z"/><rect x="1" y="5" width="15" height="14" rx="2"/>"#,
@@ -37,9 +47,31 @@ fn body(name: &str) -> &'static str {
     }
 }
 
+/// Every icon, used by the tests to check each one has a drawing.
+#[cfg(test)]
 pub const ALL: [&str; 22] = [
-    "record", "pause", "stop", "play", "scissors", "trash", "crop", "mark-in", "mark-out", "export", "folder", "file",
-    "clock", "film", "undo", "redo", "pencil", "settings", "volume", "volume-off", "camera", "browse",
+    "record",
+    "pause",
+    "stop",
+    "play",
+    "scissors",
+    "trash",
+    "crop",
+    "mark-in",
+    "mark-out",
+    "export",
+    "folder",
+    "file",
+    "clock",
+    "film",
+    "undo",
+    "redo",
+    "pencil",
+    "settings",
+    "volume",
+    "volume-off",
+    "camera",
+    "browse",
 ];
 
 pub fn svg(name: &str, color: Color32) -> String {
@@ -52,7 +84,8 @@ pub fn svg(name: &str, color: Color32) -> String {
 }
 
 fn bytes(name: &str, color: Color32) -> Arc<[u8]> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, [u8; 3]), Arc<[u8]>>>> = OnceLock::new();
+    type Cache = Mutex<HashMap<(String, [u8; 3]), Arc<[u8]>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     let key = (name.to_string(), [color.r(), color.g(), color.b()]);
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
     cache.entry(key).or_insert_with(|| Arc::from(svg(name, color).into_bytes())).clone()
@@ -71,7 +104,11 @@ pub fn icon_button(ui: &mut Ui, name: &str, size: f32, color: Option<Color32>, e
     if ui.is_rect_visible(rect) {
         let visuals = ui.visuals();
         if enabled && response.hovered() {
-            let bg = if response.is_pointer_button_down_on() { visuals.widgets.active.bg_fill } else { visuals.widgets.hovered.bg_fill };
+            let bg = if response.is_pointer_button_down_on() {
+                visuals.widgets.active.bg_fill
+            } else {
+                visuals.widgets.hovered.bg_fill
+            };
             ui.painter().rect_filled(rect, 6.0, bg);
         }
         let base = color.unwrap_or_else(|| visuals.text_color());
@@ -89,7 +126,12 @@ pub fn icon_button(ui: &mut Ui, name: &str, size: f32, color: Option<Color32>, e
 pub fn icon_toggle(ui: &mut Ui, name: &str, size: f32, on: bool, tooltip: &str) -> Response {
     let r = icon_button(ui, name, size, None, true, tooltip);
     if on {
-        ui.painter().rect_stroke(r.rect, 6.0, egui::Stroke::new(1.0_f32, ui.visuals().widgets.hovered.bg_stroke.color), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            r.rect,
+            6.0,
+            egui::Stroke::new(1.0_f32, ui.visuals().widgets.hovered.bg_stroke.color),
+            egui::StrokeKind::Inside,
+        );
     }
     r
 }

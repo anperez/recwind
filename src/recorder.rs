@@ -36,10 +36,7 @@ fn run_ffmpeg(args: &[&std::ffi::OsStr]) -> Result<(), String> {
 
 /// Join `segments` into `final_path` and delete them. A single segment is just renamed.
 pub fn finalize(segments: &[PathBuf], final_path: &Path) -> Finalized {
-    let parts: Vec<&PathBuf> = segments
-        .iter()
-        .filter(|s| std::fs::metadata(s).map(|m| m.len() > 0).unwrap_or(false))
-        .collect();
+    let parts: Vec<&PathBuf> = segments.iter().filter(|s| std::fs::metadata(s).map(|m| m.len() > 0).unwrap_or(false)).collect();
     match parts.len() {
         0 => return Finalized::NothingRecorded,
         1 => {
@@ -64,7 +61,13 @@ pub fn finalize(segments: &[PathBuf], final_path: &Path) -> Finalized {
                 let trimmed = seg.with_file_name(format!("{stem}.trim.mp4"));
                 let t = format!("{:.3}", adur - 0.08);
                 let ok = run_ffmpeg(&[
-                    "-i".as_ref(), seg.as_os_str(), "-c".as_ref(), "copy".as_ref(), "-t".as_ref(), t.as_ref(), trimmed.as_os_str(),
+                    "-i".as_ref(),
+                    seg.as_os_str(),
+                    "-c".as_ref(),
+                    "copy".as_ref(),
+                    "-t".as_ref(),
+                    t.as_ref(),
+                    trimmed.as_os_str(),
                 ]);
                 if ok.is_ok() {
                     temp.push(trimmed.clone());
@@ -76,16 +79,20 @@ pub fn finalize(segments: &[PathBuf], final_path: &Path) -> Finalized {
     }
 
     let list = PathBuf::from(format!("{}.concat.txt", final_path.display()));
-    let body: String = joined
-        .iter()
-        .map(|p| format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''")))
-        .collect();
+    let body: String = joined.iter().map(|p| format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''"))).collect();
     if let Err(e) = std::fs::write(&list, body) {
         return Finalized::Failed(trf("Error saving: {err}", &[("err", e.to_string())]));
     }
     let result = run_ffmpeg(&[
-        "-f".as_ref(), "concat".as_ref(), "-safe".as_ref(), "0".as_ref(), "-i".as_ref(), list.as_os_str(),
-        "-c".as_ref(), "copy".as_ref(), final_path.as_os_str(),
+        "-f".as_ref(),
+        "concat".as_ref(),
+        "-safe".as_ref(),
+        "0".as_ref(),
+        "-i".as_ref(),
+        list.as_os_str(),
+        "-c".as_ref(),
+        "copy".as_ref(),
+        final_path.as_os_str(),
     ]);
     let _ = std::fs::remove_file(&list);
     match result {
@@ -95,10 +102,7 @@ pub fn finalize(segments: &[PathBuf], final_path: &Path) -> Finalized {
             }
             Finalized::Saved
         }
-        Err(e) => Finalized::Failed(trf(
-            "Error joining segments (the .partN.mp4 files are kept): {err}",
-            &[("err", e)],
-        )),
+        Err(e) => Finalized::Failed(trf("Error joining segments (the .partN.mp4 files are kept): {err}", &[("err", e)])),
     }
 }
 
@@ -113,7 +117,10 @@ mod tests {
 
     #[test]
     fn nothing_recorded() {
-        assert!(matches!(finalize(&[PathBuf::from("/nonexistent/x.part1.mp4")], Path::new("/tmp/x.mp4")), Finalized::NothingRecorded));
+        assert!(matches!(
+            finalize(&[PathBuf::from("/nonexistent/x.part1.mp4")], Path::new("/tmp/x.mp4")),
+            Finalized::NothingRecorded
+        ));
     }
 
     use crate::testutil::{need_ffmpeg, stream_duration, synth, temp_dir};
@@ -125,7 +132,7 @@ mod tests {
         let fin = d.join("tape.mp4");
         let seg = segment_path(&fin, 1);
         synth(&seg, 4);
-        assert!(matches!(finalize(&[seg.clone()], &fin), Finalized::Saved));
+        assert!(matches!(finalize(std::slice::from_ref(&seg), &fin), Finalized::Saved));
         assert!(fin.exists() && !seg.exists());
         let _ = std::fs::remove_dir_all(d);
     }

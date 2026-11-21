@@ -7,6 +7,11 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Interleaved little-endian 16-bit samples from raw bytes (what ffmpeg's `-f s16le` produces).
+pub fn s16le_samples(bytes: &[u8]) -> Vec<i16> {
+    bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect()
+}
+
 /// State shared with the audio callback and with the threads that feed it.
 pub struct Shared {
     buf: Mutex<VecDeque<i16>>,
@@ -16,7 +21,11 @@ pub struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { buf: Mutex::new(VecDeque::new()), played_frames: AtomicU64::new(0), volume_bits: AtomicU32::new(1.0f32.to_bits()) }
+        Shared {
+            buf: Mutex::new(VecDeque::new()),
+            played_frames: AtomicU64::new(0),
+            volume_bits: AtomicU32::new(1.0f32.to_bits()),
+        }
     }
 
     /// Queue interleaved stereo samples. If more than `max_frames` are waiting, the oldest are
@@ -146,6 +155,12 @@ mod tests {
         assert_eq!(s.buf.lock().unwrap().front().copied(), Some(2)); // the first frame was dropped
         s.clear();
         assert_eq!(s.buffered_frames(), 0);
+    }
+
+    #[test]
+    fn decodes_little_endian_samples() {
+        assert_eq!(s16le_samples(&[0x01, 0x00, 0xff, 0xff, 0x00, 0x80, 0x7f]), [1, -1, i16::MIN]);
+        // a stray byte is ignored
     }
 
     #[test]

@@ -22,7 +22,13 @@ pub struct Dev {
 
 impl Dev {
     pub fn from_env() -> Self {
-        Dev { path: std::env::var("RECWIND_SCREENSHOT").ok(), demo: std::env::var("RECWIND_DEMO").is_ok(), dialog: std::env::var("RECWIND_DIALOG").ok(), frames: 0, requested: false }
+        Dev {
+            path: std::env::var("RECWIND_SCREENSHOT").ok(),
+            demo: std::env::var("RECWIND_DEMO").is_ok(),
+            dialog: std::env::var("RECWIND_DIALOG").ok(),
+            frames: 0,
+            requested: false,
+        }
     }
 
     pub fn step(&mut self, ctx: &Context) -> Option<Step> {

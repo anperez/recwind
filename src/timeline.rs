@@ -3,7 +3,9 @@
 use crate::editlist::EditList;
 use crate::i18n::{tr, trf};
 use crate::player::THUMB_H;
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2};
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
+};
 
 pub const N_THUMBS: usize = 32;
 const RULER_H: f32 = 22.0;
@@ -34,7 +36,7 @@ pub struct TimelineState {
 }
 
 /// What the user did on the timeline this frame.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct Output {
     /// move the playhead / video to this time
     pub seek: Option<f64>,
@@ -44,6 +46,8 @@ pub struct Output {
     pub edit_finished: bool,
     /// a name was confirmed: (clip index, new name)
     pub renamed: Option<(usize, String)>,
+    /// where the timeline was drawn (used by the tests to aim the mouse)
+    pub rect: Rect,
 }
 
 pub fn clip_label(edit: &EditList, i: usize) -> String {
@@ -64,6 +68,12 @@ pub fn fmt_time(t: f64, centis: bool) -> String {
         format!("{base}.{:02}", ((s * 100.0) as u32) % 100)
     } else {
         base
+    }
+}
+
+impl Default for Output {
+    fn default() -> Self {
+        Output { seek: None, edited: false, edit_finished: false, renamed: None, rect: Rect::NOTHING }
     }
 }
 
@@ -137,6 +147,7 @@ pub fn show(ui: &mut Ui, st: &mut TimelineState, edit: &mut EditList, playhead: 
     if st.selected >= edit.clips.len() {
         st.selected = edit.clips.len().saturating_sub(1);
     }
+    out.rect = rect;
     let geo = Geo { rect, view_start: st.view_start, span: st.span };
     let strip = Rect::from_min_size(Pos2::new(rect.left(), rect.top() + RULER_H), Vec2::new(rect.width(), STRIP_H));
 
@@ -225,7 +236,10 @@ pub fn show(ui: &mut Ui, st: &mut TimelineState, edit: &mut EditList, playhead: 
         }
         // resize cursor near the edges of the selected clip
         if let (Some(p), Some(c)) = (pointer, edit.clips.get(st.selected)) {
-            if resp.hovered() && p.y >= rect.top() + RULER_H && ((p.x - geo.t2x(c.start)).abs() <= HANDLE || (p.x - geo.t2x(c.end)).abs() <= HANDLE) {
+            if resp.hovered()
+                && p.y >= rect.top() + RULER_H
+                && ((p.x - geo.t2x(c.start)).abs() <= HANDLE || (p.x - geo.t2x(c.end)).abs() <= HANDLE)
+            {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
         }
@@ -258,14 +272,22 @@ pub fn show(ui: &mut Ui, st: &mut TimelineState, edit: &mut EditList, playhead: 
     for (i, c) in edit.clips.iter().enumerate() {
         let r = Rect::from_min_max(Pos2::new(geo.t2x(c.start), strip.top()), Pos2::new(geo.t2x(c.end), strip.bottom()));
         let sel = i == st.selected;
-        painter.rect_stroke(r.shrink(1.0), 0.0, stroke(if sel { 3.0 } else { 1.5 }, if sel { YELLOW } else { Color32::from_rgb(0x9a, 0x8a, 0x3a) }), StrokeKind::Inside);
+        painter.rect_stroke(
+            r.shrink(1.0),
+            0.0,
+            stroke(if sel { 3.0 } else { 1.5 }, if sel { YELLOW } else { Color32::from_rgb(0x9a, 0x8a, 0x3a) }),
+            StrokeKind::Inside,
+        );
         paint_label(&painter, &clip_label(edit, i), !c.name.is_empty(), sel, r, rect, label_color);
         if sel {
             for x in [r.left(), r.right() - HANDLE] {
                 painter.rect_filled(Rect::from_min_size(Pos2::new(x, strip.top()), Vec2::new(HANDLE, STRIP_H)), 2.0, YELLOW);
             }
             for x in [r.left() + HANDLE / 2.0, r.right() - HANDLE / 2.0] {
-                painter.line_segment([Pos2::new(x, strip.top() + 20.0), Pos2::new(x, strip.bottom() - 20.0)], stroke(1.5, Color32::from_rgb(0x22, 0x22, 0x22)));
+                painter.line_segment(
+                    [Pos2::new(x, strip.top() + 20.0), Pos2::new(x, strip.bottom() - 20.0)],
+                    stroke(1.5, Color32::from_rgb(0x22, 0x22, 0x22)),
+                );
             }
         }
     }
@@ -276,7 +298,11 @@ pub fn show(ui: &mut Ui, st: &mut TimelineState, edit: &mut EditList, playhead: 
         let red = Color32::from_rgb(0xff, 0x40, 0x40);
         painter.line_segment([Pos2::new(x, rect.top() + RULER_H - 4.0), Pos2::new(x, rect.bottom())], stroke(2.0, red));
         painter.add(egui::Shape::convex_polygon(
-            vec![Pos2::new(x - 6.0, rect.top() + RULER_H - 12.0), Pos2::new(x + 6.0, rect.top() + RULER_H - 12.0), Pos2::new(x, rect.top() + RULER_H - 2.0)],
+            vec![
+                Pos2::new(x - 6.0, rect.top() + RULER_H - 12.0),
+                Pos2::new(x + 6.0, rect.top() + RULER_H - 12.0),
+                Pos2::new(x, rect.top() + RULER_H - 2.0),
+            ],
             red,
             Stroke::NONE,
         ));
@@ -294,11 +320,15 @@ pub fn show(ui: &mut Ui, st: &mut TimelineState, edit: &mut EditList, playhead: 
             let id = egui::Id::new("clip-rename");
             let mut done: Option<bool> = None; // Some(true) = commit, Some(false) = cancel
             egui::Area::new(id).fixed_pos(pos).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-                let mut te = egui::TextEdit::singleline(&mut r.text).desired_width(190.0).hint_text(hint).id(id.with("edit")).show(ui);
+                let mut te =
+                    egui::TextEdit::singleline(&mut r.text).desired_width(190.0).hint_text(hint).id(id.with("edit")).show(ui);
                 if r.first_frame {
                     te.response.request_focus();
                     let len = r.text.chars().count();
-                    te.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(len))));
+                    te.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(len),
+                    )));
                     te.state.store(ui.ctx(), te.response.id);
                     r.first_frame = false;
                 } else if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -326,8 +356,17 @@ fn paint_ruler(p: &egui::Painter, g: &Geo) {
     let mut t = (g.view_start / step).floor() * step;
     while t <= g.view_start + g.span {
         let x = g.t2x(t);
-        p.line_segment([Pos2::new(x, g.rect.top() + RULER_H - 6.0), Pos2::new(x, g.rect.top() + RULER_H - 1.0)], stroke(1.0, Color32::from_gray(170)));
-        p.text(Pos2::new(x + 3.0, g.rect.top() + 2.0), Align2::LEFT_TOP, fmt_time(t, false), FontId::proportional(10.0), Color32::from_gray(170));
+        p.line_segment(
+            [Pos2::new(x, g.rect.top() + RULER_H - 6.0), Pos2::new(x, g.rect.top() + RULER_H - 1.0)],
+            stroke(1.0, Color32::from_gray(170)),
+        );
+        p.text(
+            Pos2::new(x + 3.0, g.rect.top() + 2.0),
+            Align2::LEFT_TOP,
+            fmt_time(t, false),
+            FontId::proportional(10.0),
+            Color32::from_gray(170),
+        );
         t += step;
     }
 }
@@ -350,7 +389,10 @@ fn paint_thumbs(p: &egui::Painter, g: &Geo, strip: Rect, st: &TimelineState, dur
         // only the visible part of a partly hidden thumbnail
         if dest.width() > 0.0 {
             let full = Rect::from_min_max(Pos2::new(x0, strip.top()), Pos2::new(x1, strip.bottom()));
-            let (fu0, fu1) = (uv.left() + (dest.left() - full.left()) / full.width() * uv.width(), uv.left() + (dest.right() - full.left()) / full.width() * uv.width());
+            let (fu0, fu1) = (
+                uv.left() + (dest.left() - full.left()) / full.width() * uv.width(),
+                uv.left() + (dest.right() - full.left()) / full.width() * uv.width(),
+            );
             p.image(tex.id(), dest, Rect::from_min_max(Pos2::new(fu0, 0.0), Pos2::new(fu1, 1.0)), Color32::WHITE);
         }
     }
@@ -445,5 +487,174 @@ mod tests {
         assert_eq!(st.view_start, 0.0);
         st.follow(50.0, 100.0);
         assert!(st.view_start > 40.0 && st.view_start <= 50.0);
+    }
+
+    // ---- interaction tests: the real widget, driven with synthetic mouse and keyboard events
+
+    use egui_kittest::Harness;
+
+    struct Rig {
+        st: TimelineState,
+        edit: EditList,
+        playhead: f64,
+        last: Output,
+        seeks: Vec<f64>,
+        renamed: Vec<(usize, String)>,
+        finished: usize,
+    }
+
+    fn rig(duration: f64, split_at: &[f64]) -> Harness<'static, Rig> {
+        let mut edit = EditList::new(duration);
+        for t in split_at {
+            edit.split(*t);
+        }
+        let r = Rig {
+            st: TimelineState::new(duration),
+            edit,
+            playhead: 0.0,
+            last: Output::default(),
+            seeks: vec![],
+            renamed: vec![],
+            finished: 0,
+        };
+        // a short time step: egui only sees two clicks as a double click if they are < 0.3 s apart
+        let mut h = Harness::builder().with_step_dt(0.02).build_ui_state(
+            |ui, r: &mut Rig| {
+                let out = show(ui, &mut r.st, &mut r.edit, r.playhead, Color32::WHITE);
+                if let Some(t) = out.seek {
+                    r.seeks.push(t);
+                    r.playhead = t;
+                }
+                if let Some(n) = out.renamed.clone() {
+                    r.renamed.push(n);
+                }
+                if out.edit_finished {
+                    r.finished += 1;
+                }
+                r.last = out;
+            },
+            r,
+        );
+        h.set_size(Vec2::new(1000.0, 200.0));
+        h.run();
+        h
+    }
+
+    /// Screen position of time `t` (seconds), in the middle of the strip.
+    fn at(h: &Harness<'static, Rig>, t: f64) -> Pos2 {
+        let r = &h.state().last.rect;
+        let s = &h.state().st;
+        Pos2::new(r.left() + ((t - s.view_start) / s.span) as f32 * r.width(), r.top() + RULER_H + STRIP_H / 2.0)
+    }
+
+    fn press(h: &Harness<'static, Rig>, p: Pos2) {
+        h.event(egui::Event::PointerMoved(p));
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+    }
+
+    fn release(h: &Harness<'static, Rig>, p: Pos2) {
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+    }
+
+    use eframe::egui::Modifiers;
+
+    #[test]
+    fn clicking_a_clip_selects_it_and_moves_the_playhead() {
+        let mut h = rig(100.0, &[30.0, 60.0]);
+        let p = at(&h, 45.0);
+        press(&h, p);
+        h.run();
+        release(&h, p);
+        h.run();
+        assert_eq!(h.state().st.selected, 1);
+        let t = *h.state().seeks.last().expect("a seek was requested");
+        assert!((t - 45.0).abs() < 0.6, "seek went to {t}");
+    }
+
+    #[test]
+    fn dragging_the_edge_of_the_selected_clip_trims_it_and_records_one_undo_step() {
+        let mut h = rig(100.0, &[30.0, 60.0]);
+        h.state_mut().st.selected = 2; // the last clip, 60..100
+        h.run();
+        let start = at(&h, 60.0);
+        press(&h, start);
+        h.run();
+        let target = at(&h, 75.0);
+        h.event(egui::Event::PointerMoved(Pos2::new((start.x + target.x) / 2.0, start.y)));
+        h.run();
+        h.event(egui::Event::PointerMoved(target));
+        h.run();
+        release(&h, target);
+        h.run();
+        let c = &h.state().edit.clips[2];
+        assert!((c.start - 75.0).abs() < 0.6, "the clip now starts at {}", c.start);
+        assert_eq!(c.end, 100.0);
+        assert_eq!(h.state().edit.clips[1].end, 60.0, "the neighbour must not move");
+        assert_eq!(h.state().finished, 1, "exactly one undo step");
+        assert!(h.state_mut().edit.undo());
+        assert_eq!(h.state().edit.clips[2].start, 60.0);
+    }
+
+    #[test]
+    fn double_click_renames_a_clip_inline() {
+        let mut h = rig(100.0, &[50.0]);
+        let p = at(&h, 75.0);
+        for _ in 0..2 {
+            press(&h, p);
+            h.step();
+            release(&h, p);
+            h.step();
+        }
+        h.run();
+        assert!(h.state().st.renaming.is_some(), "the inline editor should be open");
+        h.event(egui::Event::Text("Beach".into()));
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert!(h.state().st.renaming.is_none());
+        assert_eq!(h.state().renamed, [(1, "Beach".to_string())]);
+    }
+
+    #[test]
+    fn escape_cancels_a_rename() {
+        let mut h = rig(100.0, &[50.0]);
+        h.state_mut().st.start_rename(0, &EditList::new(100.0));
+        h.run();
+        h.event(egui::Event::Text("Nope".into()));
+        h.run();
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(h.state().st.renaming.is_none());
+        assert!(h.state().renamed.is_empty());
+    }
+
+    #[test]
+    fn the_wheel_zooms_around_the_pointer() {
+        let mut h = rig(100.0, &[]);
+        let p = at(&h, 50.0);
+        h.event(egui::Event::PointerMoved(p));
+        h.run();
+        let before = h.state().st.span;
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(30); // egui animates the scroll, so it keeps asking for repaints
+        let st = &h.state().st;
+        assert!(st.span < before, "zoomed in: {} -> {}", before, st.span);
+        // the time under the pointer stays (roughly) where it was
+        assert!(st.view_start < 50.0 && st.view_start + st.span > 50.0);
     }
 }

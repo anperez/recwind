@@ -36,20 +36,49 @@ pub fn input_args(cfg: &CaptureConfig) -> Result<Vec<String>, String> {
     let s = |x: &str| x.to_string();
     if cfg!(target_os = "linux") {
         Ok(vec![
-            s("-f"), s("v4l2"), s("-standard"), cfg.standard.clone(), s("-channel"), s("0"),
-            s("-thread_queue_size"), s("512"), s("-i"), cfg.video.clone(),
-            s("-f"), s("pulse"), s("-thread_queue_size"), s("512"), s("-i"), cfg.audio.clone(),
+            s("-f"),
+            s("v4l2"),
+            s("-standard"),
+            cfg.standard.clone(),
+            s("-channel"),
+            s("0"),
+            s("-thread_queue_size"),
+            s("512"),
+            s("-i"),
+            cfg.video.clone(),
+            s("-f"),
+            s("pulse"),
+            s("-thread_queue_size"),
+            s("512"),
+            s("-i"),
+            cfg.audio.clone(),
         ])
     } else if cfg!(target_os = "macos") {
         let fps = if cfg.standard == "NTSC" { "29.97" } else { "25" };
         Ok(vec![
-            s("-f"), s("avfoundation"), s("-framerate"), s(fps), s("-i"), format!("{}:none", cfg.video),
-            s("-f"), s("avfoundation"), s("-i"), format!("none:{}", cfg.audio),
+            s("-f"),
+            s("avfoundation"),
+            s("-framerate"),
+            s(fps),
+            s("-i"),
+            format!("{}:none", cfg.video),
+            s("-f"),
+            s("avfoundation"),
+            s("-i"),
+            format!("none:{}", cfg.audio),
         ])
     } else if cfg!(windows) {
         Ok(vec![
-            s("-f"), s("dshow"), s("-rtbufsize"), s("256M"), s("-i"), format!("video={}", cfg.video),
-            s("-f"), s("dshow"), s("-i"), format!("audio={}", cfg.audio),
+            s("-f"),
+            s("dshow"),
+            s("-rtbufsize"),
+            s("256M"),
+            s("-i"),
+            format!("video={}", cfg.video),
+            s("-f"),
+            s("dshow"),
+            s("-i"),
+            format!("audio={}", cfg.audio),
         ])
     } else {
         Err(tr("Capture is not supported on this platform").to_string())
@@ -118,11 +147,40 @@ fn linux_video_devices() -> Vec<Device> {
 }
 
 fn linux_audio_devices() -> Vec<Device> {
-    let out = Command::new("pactl").args(["list", "sources"]).stdin(Stdio::null()).output();
-    match out {
+    // ffmpeg can list the sources itself, so this also works where `pactl` is not available (Flatpak)
+    if let Some(ff) = find_ffmpeg() {
+        if let Ok(o) = Command::new(ff).args(["-hide_banner", "-sources", "pulse"]).stdin(Stdio::null()).output() {
+            let devices = parse_ffmpeg_sources(&String::from_utf8_lossy(&o.stdout));
+            if !devices.is_empty() {
+                return devices;
+            }
+        }
+    }
+    match Command::new("pactl").args(["list", "sources"]).stdin(Stdio::null()).output() {
         Ok(o) if o.status.success() => parse_pactl_sources(&String::from_utf8_lossy(&o.stdout)),
         _ => vec![],
     }
+}
+
+/// Parse `ffmpeg -sources pulse`:
+/// `* alsa_input.usb-X.stereo-fallback [Video Capture v2 Stereo] (none)` (the `*` marks the default).
+pub fn parse_ffmpeg_sources(text: &str) -> Vec<Device> {
+    text.lines()
+        .skip_while(|l| !l.starts_with("Auto-detected"))
+        .skip(1)
+        .filter_map(|line| {
+            let line = line.trim_start_matches(['*', ' ']).trim_end();
+            let (name, rest) = line.split_once(' ')?;
+            if name.is_empty() || name.ends_with(".monitor") {
+                return None;
+            }
+            // the description is in brackets and can itself contain brackets: up to the last "] ("
+            let desc = rest.trim();
+            let end = desc.rfind("] (").or_else(|| desc.rfind(']'))?;
+            let label = desc.strip_prefix('[').map(|d| &d[..end.saturating_sub(1)]).filter(|d| !d.is_empty()).unwrap_or(name);
+            Some(Device { label: label.to_string(), value: name.to_string() })
+        })
+        .collect()
 }
 
 /// Parse `pactl list sources`: one `Source #N` block each, with `Name:` and `Description:`.
@@ -184,7 +242,11 @@ pub fn parse_avfoundation(text: &str) -> (Vec<Device>, Vec<Device>) {
             if let Some((idx, name)) = rest.split_once("] ") {
                 if idx.chars().all(|c| c.is_ascii_digit()) && !name.trim().is_empty() {
                     let d = Device { label: name.trim().to_string(), value: idx.to_string() };
-                    if in_audio { audio.push(d) } else { video.push(d) }
+                    if in_audio {
+                        audio.push(d)
+                    } else {
+                        video.push(d)
+                    }
                 }
             }
         }
@@ -223,16 +285,45 @@ mod tests {
                     \tDescription: Video Capture v2 Stereo\n\nSource #1018\n\tName: alsa_output.pci.hdmi-stereo.monitor\n\
                     \tDescription: Monitor of HDMI\n";
         let d = parse_pactl_sources(text);
-        assert_eq!(d, vec![Device { label: "Video Capture v2 Stereo".into(), value: "alsa_input.usb-Elgato-01.stereo-fallback".into() }]);
+        assert_eq!(
+            d,
+            vec![Device { label: "Video Capture v2 Stereo".into(), value: "alsa_input.usb-Elgato-01.stereo-fallback".into() }]
+        );
+    }
+
+    #[test]
+    fn ffmpeg_sources_skips_monitors_and_keeps_brackets_in_descriptions() {
+        let text = "Auto-detected sources for pulse:\n* alsa_input.usb-Elgato_Video_Capture-01.stereo-fallback [Video Capture v2 Stereo] (none)\n\
+                      alsa_output.pci-0000_29_00.1.hdmi-stereo.monitor [Monitor of TU104 HD Audio [LG TV]] (none)\n\
+                      alsa_input.pci-0000_2b_00.4.analog-stereo [Starship/Matisse HD Audio Controller Analog Stereo] (none)\n";
+        let d = parse_ffmpeg_sources(text);
+        assert_eq!(
+            d,
+            vec![
+                Device {
+                    label: "Video Capture v2 Stereo".into(),
+                    value: "alsa_input.usb-Elgato_Video_Capture-01.stereo-fallback".into()
+                },
+                Device {
+                    label: "Starship/Matisse HD Audio Controller Analog Stereo".into(),
+                    value: "alsa_input.pci-0000_2b_00.4.analog-stereo".into()
+                },
+            ]
+        );
+        assert!(parse_ffmpeg_sources("garbage\n").is_empty());
     }
 
     #[test]
     fn avfoundation_list() {
-        let text = "[AVFoundation indev @ 0x7f8] AVFoundation video devices:\n[AVFoundation indev @ 0x7f8] [0] FaceTime HD Camera\n\
+        let text =
+            "[AVFoundation indev @ 0x7f8] AVFoundation video devices:\n[AVFoundation indev @ 0x7f8] [0] FaceTime HD Camera\n\
                     [AVFoundation indev @ 0x7f8] [1] USB Capture\n[AVFoundation indev @ 0x7f8] AVFoundation audio devices:\n\
                     [AVFoundation indev @ 0x7f8] [0] MacBook Microphone\n[AVFoundation indev @ 0x7f8] [1] USB Audio\n";
         let (v, a) = parse_avfoundation(text);
-        assert_eq!(v.iter().map(|d| (d.value.as_str(), d.label.as_str())).collect::<Vec<_>>(), [("0", "FaceTime HD Camera"), ("1", "USB Capture")]);
+        assert_eq!(
+            v.iter().map(|d| (d.value.as_str(), d.label.as_str())).collect::<Vec<_>>(),
+            [("0", "FaceTime HD Camera"), ("1", "USB Capture")]
+        );
         assert_eq!(a.iter().map(|d| d.value.as_str()).collect::<Vec<_>>(), ["0", "1"]);
     }
 
@@ -252,6 +343,19 @@ mod tests {
     fn linux_input_args_match_the_original_script() {
         let cfg = CaptureConfig { video: "/dev/video1".into(), audio: "src".into(), standard: "PAL".into() };
         let a = input_args(&cfg).unwrap().join(" ");
-        assert_eq!(a, "-f v4l2 -standard PAL -channel 0 -thread_queue_size 512 -i /dev/video1 -f pulse -thread_queue_size 512 -i src");
+        assert_eq!(
+            a,
+            "-f v4l2 -standard PAL -channel 0 -thread_queue_size 512 -i /dev/video1 -f pulse -thread_queue_size 512 -i src"
+        );
+    }
+
+    /// Smoke test against the real system: listing must not fail, and every entry must be usable.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn listing_real_devices_gives_usable_entries() {
+        for d in video_devices().into_iter().chain(audio_devices()) {
+            assert!(!d.label.is_empty() && !d.value.is_empty(), "{d:?}");
+            println!("{:>48}  ->  {}", d.label, d.value);
+        }
     }
 }

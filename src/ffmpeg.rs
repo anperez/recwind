@@ -15,32 +15,54 @@ fn exe_name(base: &str) -> String {
 }
 
 fn find_tool(base: &str) -> Option<PathBuf> {
+    let override_dir = std::env::var("RECWIND_FFMPEG_DIR").ok();
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    find_tool_in(base, override_dir.as_deref(), exe_dir.as_deref(), std::env::var_os("PATH").as_deref())
+}
+
+/// The lookup with its inputs given, so it can be tested. Order: explicit override, a bundled copy
+/// next to the executable, PATH, and finally the places Homebrew installs to on macOS.
+fn find_tool_in(
+    base: &str,
+    override_dir: Option<&str>,
+    exe_dir: Option<&Path>,
+    path: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
     let name = exe_name(base);
     // 1. explicit override
-    if let Ok(dir) = std::env::var("RECWIND_FFMPEG_DIR") {
-        let p = Path::new(&dir).join(&name);
+    if let Some(dir) = override_dir {
+        let p = Path::new(dir).join(&name);
         if p.is_file() {
             return Some(p);
         }
     }
-    // 2. bundled next to the executable (tarball, Windows) or in ../Resources (macOS .app)
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for rel in [".", "../Resources", "../libexec/recwind", "ffmpeg"] {
-                let p = dir.join(rel).join(&name);
-                if p.is_file() {
-                    return Some(p);
-                }
+    // 2. bundled next to the executable (tarball, Windows), in ../Resources (macOS .app) or ./ffmpeg
+    if let Some(dir) = exe_dir {
+        for rel in [".", "../Resources", "../libexec/recwind", "ffmpeg"] {
+            let p = dir.join(rel).join(&name);
+            if p.is_file() {
+                return Some(p);
             }
         }
     }
     // 3. PATH
-    which(&name)
+    if let Some(p) = which_in(&name, path) {
+        return Some(p);
+    }
+    // 4. macOS apps started from Finder do not inherit the shell PATH: look where Homebrew installs
+    if cfg!(target_os = "macos") {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+            let p = Path::new(dir).join(&name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
+fn which_in(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    std::env::split_paths(path?).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
 pub fn find_ffmpeg() -> Option<PathBuf> {
@@ -80,7 +102,13 @@ pub fn parse_probe(text: &str) -> Result<MediaInfo, String> {
         let v = v.trim();
         match k.trim() {
             "codec_type" => {
-                kind = if v == "video" { "video" } else if v == "audio" { "audio" } else { "" };
+                kind = if v == "video" {
+                    "video"
+                } else if v == "audio" {
+                    "audio"
+                } else {
+                    ""
+                };
                 has_audio |= kind == "audio";
             }
             "width" if kind == "video" && w == 0 => w = v.parse().unwrap_or(0),
@@ -133,6 +161,42 @@ pub fn audio_duration(path: &Path) -> Option<f64> {
 mod tests {
     use super::*;
 
+    fn touch(dir: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, b"").unwrap();
+        p
+    }
+
+    #[test]
+    fn lookup_order_prefers_the_bundled_copy_over_path() {
+        let root = std::env::temp_dir().join(format!("recwind-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // the layout of a macOS app: Contents/MacOS/recwind next to Contents/Resources/ffmpeg
+        let (macos, resources) = (root.join("Recwind.app/Contents/MacOS"), root.join("Recwind.app/Contents/Resources"));
+        let (sys, over) = (root.join("sys"), root.join("over"));
+        std::fs::create_dir_all(&macos).unwrap();
+        let path_copy = touch(&sys, "ffmpeg");
+        let path_var = std::env::join_paths([&sys]).unwrap();
+
+        // only PATH has one: that is used
+        assert_eq!(find_tool_in("ffmpeg", None, Some(&macos), Some(&path_var)), Some(path_copy));
+        // a copy in ./ffmpeg next to the executable (the tarball layout) wins over PATH
+        let bundled = touch(&macos.join("ffmpeg"), "ffmpeg");
+        assert_eq!(find_tool_in("ffmpeg", None, Some(&macos), Some(&path_var)), Some(bundled.clone()));
+        // a copy in ../Resources (the .app layout) is found too
+        std::fs::remove_file(&bundled).unwrap();
+        touch(&resources, "ffmpeg");
+        let found = find_tool_in("ffmpeg", None, Some(&macos), Some(&path_var)).unwrap();
+        assert!(found.ends_with("MacOS/../Resources/ffmpeg"), "{found:?}");
+        // the explicit override beats everything
+        let forced = touch(&over, "ffmpeg");
+        assert_eq!(find_tool_in("ffmpeg", Some(over.to_str().unwrap()), Some(&macos), Some(&path_var)), Some(forced));
+        // nothing anywhere
+        assert_eq!(find_tool_in("ffprobe", None, Some(&macos), Some(&path_var)), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn parses_probe_output() {
         let text = "codec_type=video\nwidth=720\nheight=576\nsample_aspect_ratio=1:1\ndisplay_aspect_ratio=5:4\n\
@@ -144,7 +208,10 @@ mod tests {
 
     #[test]
     fn dar_falls_back_to_size_and_sar() {
-        let m = parse_probe("codec_type=video\nwidth=720\nheight=576\nsample_aspect_ratio=16:15\ndisplay_aspect_ratio=N/A\nduration=1\n").unwrap();
+        let m = parse_probe(
+            "codec_type=video\nwidth=720\nheight=576\nsample_aspect_ratio=16:15\ndisplay_aspect_ratio=N/A\nduration=1\n",
+        )
+        .unwrap();
         assert!((m.dar - 720.0 / 576.0 * 16.0 / 15.0).abs() < 1e-9);
         assert!(!m.has_audio);
     }

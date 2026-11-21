@@ -9,9 +9,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-const ENCODE: [&str; 12] = [
-    "-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
-];
+const ENCODE: [&str; 12] =
+    ["-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"];
 
 pub struct Job {
     /// ffmpeg arguments (without the program name and without `-progress`)
@@ -53,10 +52,7 @@ pub fn clip_job(src: &Path, start: f64, end: f64, out: &Path) -> Job {
 
 /// Replace characters that are not valid in file names.
 pub fn safe_filename(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| if "\\/:*?\"<>|".contains(c) || (c as u32) < 32 { '_' } else { c })
-        .collect();
+    let cleaned: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) || (c as u32) < 32 { '_' } else { c }).collect();
     cleaned.trim_matches(|c| c == ' ' || c == '.').to_string()
 }
 

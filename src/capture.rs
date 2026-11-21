@@ -123,10 +123,6 @@ impl Capture {
         self.latest.lock().unwrap().take()
     }
 
-    pub fn is_running(&mut self) -> bool {
-        self.proc.as_mut().map(|p| matches!(p.child.try_wait(), Ok(None))).unwrap_or(false)
-    }
-
     /// Start ffmpeg. With `out`, it also records to that file (at most `max_s` seconds).
     pub fn run(&mut self, cfg: &CaptureConfig, out: Option<&Path>, max_s: Option<u64>) -> Result<(), String> {
         let inputs = input_args(cfg)?;
@@ -195,7 +191,7 @@ impl Capture {
                     let mut buf = [0u8; 3840]; // 960 stereo frames
                     let rate_frames = 48000usize;
                     while stdout.read_exact(&mut buf).is_ok() {
-                        let samples: Vec<i16> = buf.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+                        let samples = crate::audio::s16le_samples(&buf);
                         audio.push(&samples, rate_frames / 4); // keep at most ~250 ms: stay live
                     }
                 });
@@ -239,9 +235,20 @@ mod tests {
 
     /// Synthetic real-time inputs standing in for a capture card.
     fn fake_inputs() -> Vec<String> {
-        ["-re", "-f", "lavfi", "-i", "testsrc2=size=720x576:rate=25,format=yuv422p", "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"]
-            .map(String::from)
-            .to_vec()
+        [
+            "-re",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=720x576:rate=25,format=yuv422p",
+            "-re",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
     fn noop() -> Repaint {
@@ -333,8 +340,14 @@ mod tests {
     fn real_device_records_and_monitors_audio() {
         need_ffmpeg!();
         use crate::devices::{audio_devices, video_devices};
-        let video = video_devices().into_iter().find(|d| d.label.contains("cx231xx") || d.label.contains("Elgato")).expect("capture card not found");
-        let audio = audio_devices().into_iter().find(|d| d.label.contains("Capture") || d.value.contains("Elgato")).expect("capture audio not found");
+        let video = video_devices()
+            .into_iter()
+            .find(|d| d.label.contains("cx231xx") || d.label.contains("Elgato"))
+            .expect("capture card not found");
+        let audio = audio_devices()
+            .into_iter()
+            .find(|d| d.label.contains("Capture") || d.value.contains("Elgato"))
+            .expect("capture audio not found");
         println!("video: {}  audio: {}", video.label, audio.label);
         let cfg = CaptureConfig { video: video.value, audio: audio.value, standard: "PAL".into() };
 
@@ -347,7 +360,7 @@ mod tests {
         c.run(&cfg, None, None).unwrap(); // preview only
         std::thread::sleep(Duration::from_millis(1500));
         c.run(&cfg, Some(&file), None).unwrap(); // now recording
-        // sample the monitor buffer for 5 s while recording
+                                                 // sample the monitor buffer for 5 s while recording
         let (mut min_buf, mut max_buf, mut empty, mut samples) = (usize::MAX, 0usize, 0usize, 0usize);
         let (mut frames, p0) = (0usize, out.shared.played_frames());
         let end = Instant::now() + Duration::from_secs(5);
@@ -368,7 +381,11 @@ mod tests {
             println!("ffmpeg ended by itself (code {}): {}", e.code, e.log);
         }
         println!("preview frames while recording: {frames}");
-        println!("monitor buffer: min {min_buf} max {max_buf} frames ({:.0}-{:.0} ms); empty in {empty}/{samples} samples", min_buf as f64 / 48.0, max_buf as f64 / 48.0);
+        println!(
+            "monitor buffer: min {min_buf} max {max_buf} frames ({:.0}-{:.0} ms); empty in {empty}/{samples} samples",
+            min_buf as f64 / 48.0,
+            max_buf as f64 / 48.0
+        );
         println!("audio played during the 5 s: {played} frames ({:.2} s)", played as f64 / out.rate as f64);
         let v = stream_duration(&file, "v");
         let a = stream_duration(&file, "a");

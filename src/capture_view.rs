@@ -31,6 +31,12 @@ pub enum Action {
 
 /// Where temporary recordings go. `/tmp` is usually RAM (tmpfs) and a 4 h tape is ~12 GB.
 pub fn temp_dir() -> PathBuf {
+    // In a Flatpak /var/tmp is private to the app: the user could not find the recording.
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        if let Some(v) = dirs::video_dir() {
+            return v.join("Recwind");
+        }
+    }
     if cfg!(target_os = "linux") {
         let p = PathBuf::from("/var/tmp");
         if p.is_dir() && std::fs::metadata(&p).map(|m| !m.permissions().readonly()).unwrap_or(false) {
@@ -241,7 +247,12 @@ impl CaptureView {
     }
 
     fn elapsed(&self) -> Duration {
-        self.acc + if self.state == RecState::Recording { self.seg_start.map(|s| s.elapsed()).unwrap_or_default() } else { Duration::ZERO }
+        self.acc
+            + if self.state == RecState::Recording {
+                self.seg_start.map(|s| s.elapsed()).unwrap_or_default()
+            } else {
+                Duration::ZERO
+            }
     }
 
     // ------------------------------------------------------------------ per frame
@@ -264,7 +275,11 @@ impl CaptureView {
                     self.acc += s.elapsed();
                 }
                 if e.code != 0 {
-                    self.error = Some(if e.log.is_empty() { trf("ffmpeg exited with code {code}", &[("code", e.code.to_string())]) } else { e.log });
+                    self.error = Some(if e.log.is_empty() {
+                        trf("ffmpeg exited with code {code}", &[("code", e.code.to_string())])
+                    } else {
+                        e.log
+                    });
                 }
                 self.finalize();
             } else {
@@ -343,7 +358,9 @@ impl CaptureView {
                 if icon_button(ui, "record", 28.0, Some(RED), !busy && self.state != RecState::Recording, &rec_tip).clicked() {
                     action = self.start_or_resume(settings);
                 }
-                if icon_button(ui, "pause", 28.0, None, self.state == RecState::Recording, &format!("{} (P)", tr("Pause"))).clicked() {
+                if icon_button(ui, "pause", 28.0, None, self.state == RecState::Recording, &format!("{} (P)", tr("Pause")))
+                    .clicked()
+                {
                     self.pause(settings);
                 }
                 if icon_button(ui, "stop", 28.0, None, !idle && !busy, &format!("{} (S)", tr("Stop"))).clicked() {
@@ -356,10 +373,19 @@ impl CaptureView {
                     t = t.color(RED);
                 }
                 ui.label(t);
-                ui.add_enabled(idle, egui::DragValue::new(&mut self.max_min).range(1..=600).suffix(" min")).on_hover_text(tr("Maximum duration of the recording"));
+                ui.add_enabled(idle, egui::DragValue::new(&mut self.max_min).range(1..=600).suffix(" min"))
+                    .on_hover_text(tr("Maximum duration of the recording"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false)).on_hover_text(tr("Volume"));
-                    if icon_toggle(ui, if self.listen { "volume" } else { "volume-off" }, 22.0, self.listen, tr("Listen to the audio")).clicked() {
+                    if icon_toggle(
+                        ui,
+                        if self.listen { "volume" } else { "volume-off" },
+                        22.0,
+                        self.listen,
+                        tr("Listen to the audio"),
+                    )
+                    .clicked()
+                    {
                         self.listen = !self.listen;
                     }
                 });
@@ -367,8 +393,12 @@ impl CaptureView {
             ui.horizontal(|ui| {
                 let idle = self.state == RecState::Idle;
                 let buttons = 4.0 * (22.0 + 12.0 + ui.spacing().item_spacing.x);
-                let hint = trf("Temporary file in {dir} (new name for each recording)", &[("dir", temp_dir().display().to_string())]);
-                ui.add_sized([ui.available_width() - buttons, 24.0], egui::TextEdit::singleline(&mut self.path_text.as_str()).hint_text(hint));
+                let hint =
+                    trf("Temporary file in {dir} (new name for each recording)", &[("dir", temp_dir().display().to_string())]);
+                ui.add_sized(
+                    [ui.available_width() - buttons, 24.0],
+                    egui::TextEdit::singleline(&mut self.path_text.as_str()).hint_text(hint),
+                );
                 if icon_button(ui, "file", 22.0, None, idle, tr("Choose the destination file…")).clicked() {
                     let dir = self.custom_path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).or_else(dirs::video_dir);
                     self.pick = Some(dialogs::save_file(dir, "tape.mp4".into(), ("MP4", &["mp4"]), repaint_fn(&ctx)));
@@ -378,11 +408,24 @@ impl CaptureView {
                     self.path_text.clear();
                 }
                 if icon_button(ui, "folder", 22.0, None, true, tr("Show the file's folder in the file manager")).clicked() {
-                    let dir = if self.path_text.is_empty() { temp_dir() } else { PathBuf::from(&self.path_text).parent().map(Path::to_path_buf).unwrap_or_else(temp_dir) };
+                    let dir = if self.path_text.is_empty() {
+                        temp_dir()
+                    } else {
+                        PathBuf::from(&self.path_text).parent().map(Path::to_path_buf).unwrap_or_else(temp_dir)
+                    };
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = open::that(dir);
                 }
-                if icon_button(ui, "film", 22.0, None, idle && self.last_file.is_some(), tr("Open the last recording in the editor")).clicked() {
+                if icon_button(
+                    ui,
+                    "film",
+                    22.0,
+                    None,
+                    idle && self.last_file.is_some(),
+                    tr("Open the last recording in the editor"),
+                )
+                .clicked()
+                {
                     action = self.last_file.clone().map(Action::OpenEditor);
                 }
             });
@@ -396,7 +439,12 @@ impl CaptureView {
                 let img = tex.size_vec2();
                 let scale = (rect.width() / img.x).min(rect.height() / img.y);
                 let dest = egui::Rect::from_center_size(rect.center(), img * scale);
-                ui.painter().image(tex.id(), dest, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                ui.painter().image(
+                    tex.id(),
+                    dest,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
         });
 
@@ -496,7 +544,6 @@ impl CaptureView {
             }
         }
     }
-
 }
 
 pub fn repaint_fn(ctx: &Context) -> Arc<dyn Fn() + Send + Sync> {
@@ -510,9 +557,20 @@ mod tests {
     use crate::testutil::{need_ffmpeg, stream_duration, temp_dir as test_dir};
 
     fn fake_inputs() -> Vec<String> {
-        ["-re", "-f", "lavfi", "-i", "testsrc2=size=720x576:rate=25,format=yuv422p", "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"]
-            .map(String::from)
-            .to_vec()
+        [
+            "-re",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=720x576:rate=25,format=yuv422p",
+            "-re",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
     fn settings() -> Settings {
@@ -559,7 +617,8 @@ mod tests {
         let file = d.join("tape.mp4");
         assert!(file.exists(), "status: {}", v.status);
         assert_eq!(v.last_file.as_deref(), Some(file.as_path()));
-        let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        let left: Vec<_> =
+            std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         assert_eq!(left, ["tape.mp4"], "the segments should be gone");
         let (vd, ad) = (stream_duration(&file, "v"), stream_duration(&file, "a"));
         // The last segment ends with video ~0.6-1 s longer than audio (ffmpeg drops its audio buffer on

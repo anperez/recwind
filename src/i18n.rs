@@ -203,6 +203,9 @@ mod tests {
     #[test]
     fn the_literal_reader_handles_escapes() {
         assert_eq!(read_literal(r#""a\nb\"c" tail"#), Some(("a\nb\"c".to_string(), 9)));
-        assert_eq!(used_keys(r#"x(tr("One"), trf("Two {n}", &[("n", 1)]), tr(if a { "Three" } else { "Four" }))"#), ["One", "Three", "Four", "Two {n}"]);
+        assert_eq!(
+            used_keys(r#"x(tr("One"), trf("Two {n}", &[("n", 1)]), tr(if a { "Three" } else { "Four" }))"#),
+            ["One", "Three", "Four", "Two {n}"]
+        );
     }
 }

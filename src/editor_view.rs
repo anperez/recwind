@@ -38,7 +38,12 @@ impl ExportDialog {
         let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let file = Path::new(&dir).join(format!("{stem}-{}.mp4", tr("edited"))).display().to_string();
         ExportDialog {
-            rows: edit.clips.iter().enumerate().map(|(i, c)| Row { checked: true, name: clip_label(edit, i), duration: c.len() }).collect(),
+            rows: edit
+                .clips
+                .iter()
+                .enumerate()
+                .map(|(i, c)| Row { checked: true, name: clip_label(edit, i), duration: c.len() })
+                .collect(),
             separate: false,
             file,
             dir,
@@ -94,7 +99,11 @@ fn export_dialog_ui(ctx: &Context, d: &mut ExportDialog) -> DialogResult {
         });
         ui.add_space(6.0);
         let many = d.rows.len() > 1;
-        ui.radio_value(&mut d.separate, false, tr(if many { "Join the selected clips into one video" } else { "Export the clip" }));
+        ui.radio_value(
+            &mut d.separate,
+            false,
+            tr(if many { "Join the selected clips into one video" } else { "Export the clip" }),
+        );
         if many {
             ui.radio_value(&mut d.separate, true, tr("One file per clip, named after the clip"));
         }
@@ -105,18 +114,27 @@ fn export_dialog_ui(ctx: &Context, d: &mut ExportDialog) -> DialogResult {
             let width = ui.available_width() - 40.0;
             let text = if separate { &mut d.dir } else { &mut d.file };
             ui.add(egui::TextEdit::singleline(text).desired_width(width));
-            if icon_button(ui, "folder", 20.0, None, d.pick.is_none(), tr(if separate { "Choose folder" } else { "Export as" })).clicked() {
+            if icon_button(ui, "folder", 20.0, None, d.pick.is_none(), tr(if separate { "Choose folder" } else { "Export as" }))
+                .clicked()
+            {
                 let repaint = repaint_fn(ui.ctx());
                 d.pick = Some(if separate {
                     dialogs::pick_folder(Some(PathBuf::from(&d.dir)), repaint)
                 } else {
                     let p = PathBuf::from(&d.file);
-                    dialogs::save_file(p.parent().map(Path::to_path_buf), p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), ("MP4", &["mp4"]), repaint)
+                    dialogs::save_file(
+                        p.parent().map(Path::to_path_buf),
+                        p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                        ("MP4", &["mp4"]),
+                        repaint,
+                    )
                 });
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new(tr("Cuts are exact: the clips are re-encoded with the same quality as the capture (CRF 16).")).weak());
+        ui.label(
+            RichText::new(tr("Cuts are exact: the clips are re-encoded with the same quality as the capture (CRF 16).")).weak(),
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.add_enabled(!d.selected().is_empty(), egui::Button::new(tr("OK"))).clicked() {
@@ -171,7 +189,8 @@ impl EditorView {
     pub fn open(path: PathBuf, ctx: &Context, audio: Option<&AudioOut>) -> Result<Self, String> {
         let info: MediaInfo = probe(&path)?;
         let repaint = repaint_fn(ctx);
-        let player = Player::new(path.clone(), info.clone(), audio.map(|a| (a.shared.clone(), a.rate)), repaint.clone()).map_err(|e| e.to_string())?;
+        let player = Player::new(path.clone(), info.clone(), audio.map(|a| (a.shared.clone(), a.rate)), repaint.clone())
+            .map_err(|e| e.to_string())?;
         let thumbs = Thumbs::start(path.clone(), &info, N_THUMBS, repaint);
         let mut v = EditorView {
             edit: EditList::new(info.duration),
@@ -317,7 +336,7 @@ impl EditorView {
             return;
         }
         let none = Modifiers::NONE;
-        let mut pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::CTRL, Key::Y) {
             self.redo();
         }
@@ -345,17 +364,17 @@ impl EditorView {
         if pressed(none, Key::F2) {
             self.tl.start_rename(self.tl.selected, &self.edit);
         }
-        if pressed(none, Key::ArrowLeft) {
-            self.step(-FRAME);
-        }
-        if pressed(none, Key::ArrowRight) {
-            self.step(FRAME);
-        }
+        // The shifted arrows must be checked first: egui ignores Shift when matching a shortcut that
+        // does not mention it, so the plain arrows would otherwise swallow Shift+arrow too.
         if pressed(Modifiers::SHIFT, Key::ArrowLeft) {
             self.step(-5.0);
+        } else if pressed(none, Key::ArrowLeft) {
+            self.step(-FRAME);
         }
         if pressed(Modifiers::SHIFT, Key::ArrowRight) {
             self.step(5.0);
+        } else if pressed(none, Key::ArrowRight) {
+            self.step(FRAME);
         }
         if pressed(none, Key::Home) {
             self.seek(0.0);
@@ -376,31 +395,71 @@ impl EditorView {
             ui.horizontal(|ui| {
                 let playing = self.player.is_playing();
                 let multi = self.edit.clips.len() > 1;
-                if icon_button(ui, if playing { "pause" } else { "play" }, 26.0, None, true, &format!("{} (Space)", tr("Play / pause"))).clicked() {
+                if icon_button(
+                    ui,
+                    if playing { "pause" } else { "play" },
+                    26.0,
+                    None,
+                    true,
+                    &format!("{} (Space)", tr("Play / pause")),
+                )
+                .clicked()
+                {
                     self.toggle_play();
                 }
-                if icon_button(ui, "scissors", 22.0, None, true, &format!("{} (S)", tr("Split the clip at the current position"))).clicked() {
+                if icon_button(ui, "scissors", 22.0, None, true, &format!("{} (S)", tr("Split the clip at the current position")))
+                    .clicked()
+                {
                     self.split();
                 }
-                if icon_button(ui, "trash", 22.0, None, multi, &format!("{} (Delete)", tr("Delete the selected clip"))).clicked() {
+                if icon_button(ui, "trash", 22.0, None, multi, &format!("{} (Delete)", tr("Delete the selected clip"))).clicked()
+                {
                     self.delete_clip();
                 }
                 if icon_button(ui, "crop", 22.0, None, multi, tr("Keep only the selected clip")).clicked() {
                     self.keep_only();
                 }
-                if icon_button(ui, "pencil", 22.0, None, true, &format!("{} (F2)", tr("Rename the selected clip (or double-click it)"))).clicked() {
+                if icon_button(
+                    ui,
+                    "pencil",
+                    22.0,
+                    None,
+                    true,
+                    &format!("{} (F2)", tr("Rename the selected clip (or double-click it)")),
+                )
+                .clicked()
+                {
                     self.tl.start_rename(self.tl.selected, &self.edit);
                 }
-                if icon_button(ui, "mark-in", 22.0, None, true, &format!("{} (I)", tr("Selected clip starts at the current position"))).clicked() {
+                if icon_button(
+                    ui,
+                    "mark-in",
+                    22.0,
+                    None,
+                    true,
+                    &format!("{} (I)", tr("Selected clip starts at the current position")),
+                )
+                .clicked()
+                {
                     self.mark_in();
                 }
-                if icon_button(ui, "mark-out", 22.0, None, true, &format!("{} (O)", tr("Selected clip ends at the current position"))).clicked() {
+                if icon_button(
+                    ui,
+                    "mark-out",
+                    22.0,
+                    None,
+                    true,
+                    &format!("{} (O)", tr("Selected clip ends at the current position")),
+                )
+                .clicked()
+                {
                     self.mark_out();
                 }
                 if icon_button(ui, "undo", 22.0, None, self.edit.can_undo(), &format!("{} (Ctrl+Z)", tr("Undo"))).clicked() {
                     self.undo();
                 }
-                if icon_button(ui, "redo", 22.0, None, self.edit.can_redo(), &format!("{} (Ctrl+Shift+Z)", tr("Redo"))).clicked() {
+                if icon_button(ui, "redo", 22.0, None, self.edit.can_redo(), &format!("{} (Ctrl+Shift+Z)", tr("Redo"))).clicked()
+                {
                     self.redo();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -422,7 +481,8 @@ impl EditorView {
             }
             ui.horizontal(|ui| {
                 let n = self.edit.clips.len();
-                let mut text = if n == 1 { trf("{n} clip", &[("n", n.to_string())]) } else { trf("{n} clips", &[("n", n.to_string())]) };
+                let mut text =
+                    if n == 1 { trf("{n} clip", &[("n", n.to_string())]) } else { trf("{n} clips", &[("n", n.to_string())]) };
                 text += " · ";
                 text += &trf("result: {total}", &[("total", fmt_time(self.edit.total(), true))]);
                 if self.edit.total() < self.edit.duration - 0.01 {
@@ -431,7 +491,10 @@ impl EditorView {
                 ui.label(text);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let c = ui.visuals().text_color();
-                    let resp = ui.add(egui::Button::image_and_text(icon_image("export", c).fit_to_exact_size(egui::vec2(18.0, 18.0)), tr("Export…")));
+                    let resp = ui.add(egui::Button::image_and_text(
+                        icon_image("export", c).fit_to_exact_size(egui::vec2(18.0, 18.0)),
+                        tr("Export…"),
+                    ));
                     if resp.on_hover_text("Ctrl+E").clicked() {
                         self.open_export();
                     }
@@ -447,7 +510,12 @@ impl EditorView {
                 let img = tex.size_vec2();
                 let scale = (rect.width() / img.x).min(rect.height() / img.y);
                 let dest = egui::Rect::from_center_size(rect.center(), img * scale);
-                ui.painter().image(tex.id(), dest, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                ui.painter().image(
+                    tex.id(),
+                    dest,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
         });
 
@@ -571,5 +639,168 @@ impl EditorView {
         self.edit.rename(0, "Wedding");
         self.tl.selected = 1;
         self.player.seek(d * 0.45);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{need_ffmpeg, stream_duration, synth, temp_dir};
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
+    use std::time::{Duration, Instant};
+
+    struct Rig {
+        path: PathBuf,
+        view: Option<EditorView>,
+    }
+
+    fn rig(path: PathBuf) -> Harness<'static, Rig> {
+        let mut h = Harness::builder().with_step_dt(0.02).with_size(egui::vec2(1000.0, 700.0)).build_ui_state(
+            |ui, r: &mut Rig| {
+                if r.view.is_none() {
+                    r.view = Some(EditorView::open(r.path.clone(), ui.ctx(), None).expect("open"));
+                }
+                r.view.as_mut().unwrap().show(ui);
+            },
+            Rig { path, view: None },
+        );
+        h.run_steps(5);
+        h
+    }
+
+    fn view<'a>(h: &'a mut Harness<'static, Rig>) -> &'a mut EditorView {
+        h.state_mut().view.as_mut().unwrap()
+    }
+
+    fn ranges(h: &mut Harness<'static, Rig>) -> Vec<(i64, i64)> {
+        view(h).edit.clips.iter().map(|c| (c.start.round() as i64, c.end.round() as i64)).collect()
+    }
+
+    #[test]
+    fn keyboard_editing_flow() {
+        need_ffmpeg!();
+        let d = temp_dir("ed-keys");
+        let f = d.join("v.mp4");
+        synth(&f, 20);
+        let mut h = rig(f);
+        assert_eq!(ranges(&mut h), [(0, 20)]);
+
+        view(&mut h).seek(10.0);
+        h.run_steps(3);
+        h.key_press(Key::S);
+        h.run_steps(3);
+        assert_eq!(ranges(&mut h), [(0, 10), (10, 20)], "S splits at the playhead");
+        assert_eq!(view(&mut h).tl.selected, 1);
+
+        h.key_press(Key::Delete);
+        h.run_steps(3);
+        assert_eq!(ranges(&mut h), [(0, 10)], "Delete removes the selected clip");
+
+        h.key_press_modifiers(Modifiers::CTRL, Key::Z);
+        h.run_steps(3);
+        assert_eq!(ranges(&mut h), [(0, 10), (10, 20)], "Ctrl+Z brings it back");
+        h.key_press_modifiers(Modifiers::CTRL | Modifiers::SHIFT, Key::Z);
+        h.run_steps(3);
+        assert_eq!(ranges(&mut h), [(0, 10)], "Ctrl+Shift+Z deletes it again");
+
+        h.key_press(Key::Home);
+        h.run_steps(3);
+        assert_eq!(view(&mut h).pos(), 0.0);
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+        h.run_steps(3);
+        assert_eq!(view(&mut h).pos(), 5.0, "Shift+Right jumps 5 s");
+        h.key_press(Key::ArrowRight);
+        h.run_steps(3);
+        assert!((view(&mut h).pos() - 5.04).abs() < 1e-9, "Right steps one frame");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn exports_one_file_per_named_clip_through_the_dialog() {
+        need_ffmpeg!();
+        let d = temp_dir("ed-export");
+        let f = d.join("tape.mp4");
+        synth(&f, 20);
+        let mut h = rig(f);
+        {
+            let v = view(&mut h);
+            v.edit.split(6.0);
+            v.edit.split(13.0);
+            v.edit.rename(0, "Wedding");
+            v.edit.rename(2, "Beach");
+        }
+        view(&mut h).open_export();
+        h.run_steps(5);
+
+        // set up the dialog: one file per clip, into its own folder, skipping the middle clip
+        let out_dir = d.join("out");
+        if let Export::Dialog(dlg) = &mut view(&mut h).export {
+            dlg.separate = true;
+            dlg.dir = out_dir.display().to_string();
+            dlg.rows[1].checked = false;
+        } else {
+            panic!("the export dialog should be open");
+        }
+        h.run_steps(3);
+        h.get_by_label("OK").click();
+        h.run_steps(5);
+
+        // wait for the export to finish
+        let end = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < end && !matches!(view(&mut h).export, Export::None) {
+            h.run_steps(2);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(matches!(view(&mut h).export, Export::None), "export did not finish: {}", view(&mut h).status);
+
+        let mut names: Vec<String> =
+            std::fs::read_dir(&out_dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["Beach.mp4", "Wedding.mp4"], "the unchecked clip must not be exported");
+        assert!((stream_duration(&out_dir.join("Wedding.mp4"), "v") - 6.0).abs() < 0.2);
+        assert!((stream_duration(&out_dir.join("Beach.mp4"), "v") - 7.0).abs() < 0.2);
+        // the names typed in the dialog stay on the clips
+        assert_eq!(view(&mut h).edit.clips[0].name, "Wedding");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn joined_export_asks_before_overwriting() {
+        need_ffmpeg!();
+        let d = temp_dir("ed-overwrite");
+        let f = d.join("tape.mp4");
+        synth(&f, 10);
+        let target = d.join("tape-edited.mp4");
+        std::fs::write(&target, b"already here").unwrap();
+        let mut h = rig(f);
+        view(&mut h).edit.split(5.0);
+        view(&mut h).open_export();
+        h.run_steps(5);
+        if let Export::Dialog(dlg) = &mut view(&mut h).export {
+            dlg.file = target.display().to_string();
+        }
+        h.run_steps(3);
+        h.get_by_label("OK").click();
+        h.run_steps(5);
+        assert!(matches!(view(&mut h).export, Export::Confirm { .. }), "it should ask first");
+        assert_eq!(std::fs::read(&target).unwrap(), b"already here", "nothing is overwritten before the answer");
+        h.get_by_label("No").click();
+        h.run_steps(5);
+        assert!(matches!(view(&mut h).export, Export::None));
+        assert_eq!(std::fs::read(&target).unwrap(), b"already here");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn export_dialog_ok_is_disabled_with_nothing_checked() {
+        let mut edit = EditList::new(10.0);
+        edit.split(5.0);
+        let mut d = ExportDialog::new(Path::new("/x/a.mp4"), &edit);
+        assert_eq!(d.selected().len(), 2);
+        for r in d.rows.iter_mut() {
+            r.checked = false;
+        }
+        assert!(d.selected().is_empty());
     }
 }

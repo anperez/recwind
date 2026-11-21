@@ -18,7 +18,7 @@ type AudioSink = (Arc<AudioShared>, u32);
 
 /// Size the frames are decoded at: at most 480 lines, with the aspect ratio the file should show.
 pub fn display_size(info: &MediaInfo) -> (usize, usize) {
-    let h = (info.height as usize).min(480).max(2) & !1;
+    let h = (info.height as usize).clamp(2, 480) & !1;
     let w = (((h as f64 * info.dar) / 2.0).round() as usize * 2).max(2); // nearest even width
     (w, h)
 }
@@ -90,7 +90,7 @@ impl Player {
                             if gen.load(Ordering::SeqCst) != my_gen {
                                 break;
                             }
-                            let samples: Vec<i16> = buf.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+                            let samples = crate::audio::s16le_samples(&buf);
                             shared.push(&samples, 96000); // up to 2 s: ffmpeg runs in real time
                         }
                     });
@@ -131,7 +131,9 @@ impl Player {
             return self.paused_pos;
         }
         let elapsed = match &self.audio {
-            Some((shared, rate)) if self.info.has_audio => (shared.played_frames().saturating_sub(self.played_base)) as f64 / *rate as f64,
+            Some((shared, rate)) if self.info.has_audio => {
+                (shared.played_frames().saturating_sub(self.played_base)) as f64 / *rate as f64
+            }
             _ => self.wall_start.elapsed().as_secs_f64(),
         };
         (self.pos_base + elapsed).min(self.info.duration)
