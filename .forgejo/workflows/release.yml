@@ -21,8 +21,9 @@ jobs:
       - name: The tag must match the version in Cargo.toml
         run: |
           version="${TAG#v}"
+          base="${version%%-*}"   # v0.1.0-rc1 is a release candidate of 0.1.0
           cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
-          if [ "$version" != "$cargo_version" ]; then
+          if [ "$base" != "$cargo_version" ]; then
             echo "tag $TAG does not match Cargo.toml version $cargo_version" >&2; exit 1
           fi
       - name: Create the release
