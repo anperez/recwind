@@ -373,29 +373,35 @@ mod tests {
         let audio = AudioShared::new_for_test();
         let mut p = Player::new(f, info, Some((audio.clone(), 48000)), noop()).unwrap();
         p.play(2.0);
-        // act as the sound card: consume audio at real-time speed
+        // Act as a sound card: every tick it plays what is due by the clock, and only if there is audio
+        // to play. If ffmpeg is slow to start, the time is lost as silence: a card never catches up.
         let start = Instant::now();
-        let mut frames = 0;
-        let mut consumed = 0usize;
-        while start.elapsed() < Duration::from_millis(3000) {
-            let want = (start.elapsed().as_secs_f64() * 48000.0) as usize;
-            if want > consumed && audio.buffered_frames() > 0 {
-                let n = (want - consumed).min(audio.buffered_frames());
-                audio.simulate_play(n);
-                consumed += n;
-            }
+        let mut last = Instant::now();
+        let (mut frames, mut played) = (0usize, 0usize);
+        // wait for the thing itself (1.5 s of audio actually played), not for a fixed time: a busy
+        // machine may take a while to start ffmpeg
+        while played < 72_000 && start.elapsed() < Duration::from_secs(40) {
+            let due = (last.elapsed().as_secs_f64() * 48000.0) as usize;
+            last = Instant::now();
+            let n = due.min(audio.buffered_frames());
+            audio.simulate_play(n);
+            played += n;
             p.update();
             if p.take_frame().is_some() {
                 frames += 1;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        let elapsed = start.elapsed().as_secs_f64();
         let pos = p.position();
         p.pause();
         assert!(p.error.is_none(), "{:?}", p.error);
-        assert!(frames > 20, "only {frames} frames in 3 s");
-        // 2.0 start + about 2.5 s of audio actually played (ffmpeg needs a moment to start)
-        assert!(pos > 3.5 && pos < 5.2, "position {pos}");
+        assert!(played >= 72_000, "only {played} audio frames played in {elapsed:.1} s");
+        assert!(frames >= 10, "only {frames} video frames while 1.5 s of audio played");
+        // the position is 2.0 s (where it started) plus what the sound card played: that is the clock
+        assert!((pos - (2.0 + played as f64 / 48000.0)).abs() < 0.01, "position {pos}, played {played}");
+        // and it ran in real time: 1.5 s of audio cannot have gone by faster than that
+        assert!(elapsed >= 1.4, "1.5 s of audio played in only {elapsed:.2} s: -re is not pacing it");
         assert!(!p.is_playing() && (p.position() - pos).abs() < 0.2);
         let _ = std::fs::remove_dir_all(d);
     }

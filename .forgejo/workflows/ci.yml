@@ -18,4 +18,5 @@ jobs:
       - name: Clippy
         run: . "$HOME/.cargo/env" && cargo clippy --all-targets -- -D warnings
       - name: Tests
-        run: . "$HOME/.cargo/env" && cargo test
+        # four at a time: some tests run ffmpeg in real time and a small runner is easily starved
+        run: . "$HOME/.cargo/env" && cargo test -- --test-threads=4

@@ -1,7 +1,8 @@
 # Builds the packages and attaches them to a release. Push a tag like v0.1.0 to run it.
 #
-# Needs: a runner with the label `ubuntu-latest` for Linux. The Flatpak job also needs a runner that
-# allows privileged containers, and the macOS job a runner labelled `macos` (see the notes on each).
+# Needs: a runner with the label `ubuntu-latest` for Linux. The Flatpak job also needs a runner whose
+# containers can use user namespaces (it checks first and skips itself if not), and the macOS job a
+# runner labelled `macos` plus the repository variable BUILD_MACOS=true (see the notes on each).
 # The Flatpak and macOS jobs are allowed to fail so the Linux packages are still published.
 name: release
 on:
@@ -39,7 +40,7 @@ jobs:
       - name: Rust
         run: packaging/ci/install-rust.sh
       - name: Test
-        run: . "$HOME/.cargo/env" && cargo test --release
+        run: . "$HOME/.cargo/env" && cargo test --release -- --test-threads=4
       - name: Build
         run: . "$HOME/.cargo/env" && cargo build --release
       - name: Static ffmpeg to bundle (GPL build with x264 and PulseAudio)
@@ -70,23 +71,41 @@ jobs:
       options: --privileged
     steps:
       - uses: actions/checkout@v4
-      - name: Tools
+      # flatpak-builder runs every module inside bubblewrap, which needs user namespaces. Some runners
+      # allow a privileged container but still block them. Find out in seconds instead of after
+      # installing a multi-gigabyte SDK, and skip the rest with a warning if it cannot work.
+      - name: Can this runner run bubblewrap?
+        id: bwrap
         run: |
           apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap
+          if bwrap --unshare-user --ro-bind / / true 2>/tmp/bwrap.err; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "bubblewrap cannot create a user namespace here, so the Flatpak is skipped:"; cat /tmp/bwrap.err
+            echo "(allow user namespaces for the runner's containers, or build it by hand: see the README)"
+          fi
+      - name: Tools
+        if: steps.bwrap.outputs.ok == 'true'
+        run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq flatpak flatpak-builder python3-pip curl
           pip install --break-system-packages aiohttp tomlkit
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08
       - name: Cargo sources (so the build needs no network)
+        if: steps.bwrap.outputs.ok == 'true'
         run: |
           curl -fsSL -o /tmp/flatpak-cargo-generator.py https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
           python3 /tmp/flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
       - name: Build
+        if: steps.bwrap.outputs.ok == 'true'
         run: |
           flatpak-builder --user --disable-rofiles-fuse --force-clean --repo=repo build packaging/flatpak/app.recwind.Recwind.yml
           mkdir -p dist
           flatpak build-bundle repo "dist/Recwind-${TAG#v}-x86_64.flatpak" app.recwind.Recwind
       - name: Publish
+        if: steps.bwrap.outputs.ok == 'true'
         run: packaging/ci/publish-asset.sh dist/*.flatpak
 
   # Needs a macOS runner (the build uses Apple's tools: iconutil, hdiutil, codesign). Give it the
@@ -94,6 +113,9 @@ jobs:
   # build links Apple's frameworks, which only come with the macOS SDK.
   macos:
     needs: release
+    # Off unless you set the repository variable BUILD_MACOS to true. Without a runner labelled `macos`
+    # the job would wait forever and the whole run would never finish.
+    if: ${{ vars.BUILD_MACOS == 'true' }}
     runs-on: macos
     continue-on-error: true
     steps:

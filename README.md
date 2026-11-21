@@ -208,9 +208,12 @@ Pushing a tag like `v0.1.0` runs `.forgejo/workflows/release.yml`, which builds 
 attaches them to a release on Forgejo. The tag must match the version in `Cargo.toml`.
 
 - **Linux** tarballs (with and without ffmpeg) build on a normal `ubuntu-latest` runner.
-- **Flatpak** needs a runner that allows privileged containers; if it does not, the job fails and is
-  ignored. You can build it by hand with `packaging/flatpak/app.recwind.Recwind.yml`.
-- **macOS** needs a macOS runner (label `macos`): the build links Apple's frameworks, which only exist
+- **Flatpak** needs a runner whose containers can use user namespaces (`flatpak-builder` runs every
+  module inside bubblewrap). The job checks that first and skips itself with a warning if it cannot, so
+  it costs seconds instead of failing after installing the SDK. You can build it by hand with
+  `packaging/flatpak/app.recwind.Recwind.yml`.
+- **macOS** is off by default: set the repository variable `BUILD_MACOS` to `true` once you have a macOS
+  runner (label `macos`), or the job would wait for one forever. The build links Apple's frameworks, which only exist
   in the macOS SDK, so it cannot be cross-compiled from Linux. To bundle ffmpeg, set the repository
   variables `FFMPEG_MACOS_ARM64_URL` and `FFMPEG_MACOS_X86_64_URL` to zip files with static `ffmpeg` and
   `ffprobe` builds that include libx264.
