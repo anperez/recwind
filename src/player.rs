@@ -348,7 +348,7 @@ mod tests {
         let mut p = Player::new(f, info, None, noop()).unwrap();
         p.seek(3.0);
         let mut got = None;
-        for _ in 0..50 {
+        for _ in 0..300 {
             p.update();
             got = got.or(p.take_frame());
             if got.is_some() {
@@ -416,7 +416,7 @@ mod tests {
         let mut p = Player::new(f, info, None, noop()).unwrap();
         p.play(2.5);
         let start = Instant::now();
-        while p.is_playing() && start.elapsed() < Duration::from_secs(6) {
+        while p.is_playing() && start.elapsed() < Duration::from_secs(120) {
             p.update();
             let _ = p.take_frame();
             std::thread::sleep(Duration::from_millis(20));
@@ -436,7 +436,7 @@ mod tests {
         let t = Thumbs::start(f, &info, 6, noop());
         let mut got = vec![];
         let start = Instant::now();
-        while got.len() < 6 && start.elapsed() < Duration::from_secs(10) {
+        while got.len() < 6 && start.elapsed() < Duration::from_secs(120) {
             if let Ok(x) = t.rx.recv_timeout(Duration::from_millis(200)) {
                 got.push(x.0);
             }

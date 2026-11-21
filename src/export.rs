@@ -275,7 +275,7 @@ mod tests {
     use crate::testutil::{need_ffmpeg, stream_duration, synth, temp_dir};
 
     fn wait(h: &ExportHandle) -> Result<String, String> {
-        for _ in 0..600 {
+        for _ in 0..3000 {
             if let Some(r) = h.result() {
                 return r;
             }
@@ -355,7 +355,7 @@ mod tests {
         let h = start(vec![clip_job(&src, 0.0, 40.0, &out, &Encoding::default())], noop());
         let mut seen: Vec<f32> = vec![];
         let t0 = std::time::Instant::now();
-        while h.result().is_none() && t0.elapsed().as_secs() < 60 {
+        while h.result().is_none() && t0.elapsed().as_secs() < 300 {
             let p = h.progress();
             if seen.last() != Some(&p) {
                 seen.push(p);

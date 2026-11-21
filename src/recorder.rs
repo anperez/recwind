@@ -148,6 +148,9 @@ mod tests {
         assert!(matches!(finalize(&[s1.clone(), s2.clone()], &fin), Finalized::Saved));
         assert!(fin.exists());
         assert!(!s1.exists() && !s2.exists(), "segments should be deleted");
+        // the join must not leave a hole in the audio (the 0.08 s margin and the AAC frames cost ~0.1 s)
+        let gap = crate::testutil::max_audio_gap(&fin);
+        assert!(gap < 0.35, "there is a {gap:.2} s gap in the audio at the join");
         assert!(!d.join("tape.part1.trim.mp4").exists(), "temporary trims should be deleted");
         let (v, a) = (stream_duration(&fin, "v"), stream_duration(&fin, "a"));
         assert!((v - 12.0).abs() < 0.4 && (a - v).abs() < 0.3, "v={v} a={a}");

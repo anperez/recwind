@@ -16,12 +16,12 @@ pub fn temp_dir(name: &str) -> PathBuf {
     d
 }
 
-/// A synthetic video with the same structure as a capture: 720x576, 25 fps H.264 + AAC,
-/// fragmented MP4, with the video starting 0.08 s after the audio.
+/// A synthetic video with the same structure as a capture (25 fps H.264 + AAC, fragmented MP4, the
+/// video starting 0.08 s after the audio) but a small picture, so a slow machine is not slowed down.
 pub fn synth(path: &Path, secs: u32) {
     let st = Command::new(find_ffmpeg().unwrap())
         .args(["-v", "error", "-y", "-f", "lavfi", "-itsoffset", "0.08", "-i"])
-        .arg("testsrc2=size=720x576:rate=25")
+        .arg("testsrc2=size=320x240:rate=25")
         .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t"])
         .arg(secs.to_string())
         .args(["-c:v", "libx264", "-crf", "20", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])

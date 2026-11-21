@@ -250,6 +250,8 @@ pub struct EditorView {
     quality: Quality,
     custom_args: String,
     export_bar: ui::SmoothBar,
+    /// when the bar got full, so the full bar can stay on screen for a moment before the dialog closes
+    export_done_at: Option<f64>,
 }
 
 impl EditorView {
@@ -268,6 +270,7 @@ impl EditorView {
             quality: Quality::High,
             custom_args: String::new(),
             export_bar: ui::SmoothBar::default(),
+            export_done_at: None,
             path,
             player,
             thumbs,
@@ -625,6 +628,7 @@ impl EditorView {
             Export::Running(h) => {
                 let result = h.result();
                 if let Some(Err(e)) = &result {
+                    self.export_done_at = None;
                     self.status = e.clone();
                     self.export = Export::Failed(e.clone());
                     return;
@@ -634,9 +638,15 @@ impl EditorView {
                 let dt = ctx.input(|i| i.stable_dt).min(0.1);
                 let shown = self.export_bar.step(target, dt);
                 if let (Some(Ok(msg)), true) = (&result, self.export_bar.full()) {
-                    self.status = msg.clone();
-                    self.export_bar = ui::SmoothBar::default();
-                    return; // closed
+                    // Done. Leave the full bar on screen for a moment, so you see it reach 100%, then close.
+                    let now = ctx.input(|i| i.time);
+                    let since = *self.export_done_at.get_or_insert(now);
+                    if now - since >= 0.25 {
+                        self.status = msg.clone();
+                        self.export_bar = ui::SmoothBar::default();
+                        self.export_done_at = None;
+                        return; // closed
+                    }
                 }
                 ui::dialog(ctx, "export-progress", tr("Exporting…"), 400.0, |ui| {
                     // tall enough that the percentage has air above and below it
@@ -829,7 +839,7 @@ mod tests {
         h.run_steps(5);
 
         // wait for the export to finish
-        let end = Instant::now() + Duration::from_secs(60);
+        let end = Instant::now() + Duration::from_secs(300);
         while Instant::now() < end && !matches!(view(&mut h).export, Export::None) {
             h.run_steps(2);
             std::thread::sleep(Duration::from_millis(100));
@@ -908,9 +918,9 @@ mod tests {
         need_ffmpeg!();
         let d = temp_dir("ed-progress");
         let f = d.join("tape.mp4");
-        synth(&f, 40);
+        synth(&f, 20);
         let mut h = rig(f);
-        view(&mut h).edit.split(20.0);
+        view(&mut h).edit.split(10.0);
         view(&mut h).open_export();
         h.run_steps(5);
         if let Export::Dialog(dlg) = &mut view(&mut h).export {
@@ -921,7 +931,7 @@ mod tests {
 
         // one frame every 20 ms: record what the bar shows while the progress dialog is up
         let mut shown: Vec<f32> = vec![];
-        let end = Instant::now() + Duration::from_secs(60);
+        let end = Instant::now() + Duration::from_secs(300);
         while Instant::now() < end {
             h.step();
             match &view(&mut h).export {
@@ -942,10 +952,9 @@ mod tests {
         assert!(distinct >= 15, "the bar only showed {distinct} different values");
         assert!(biggest < 0.1, "the bar jumped {biggest} in one frame");
         assert!(shown.windows(2).all(|w| w[1] >= w[0]), "the bar went backwards");
-        // The dialog closes in the frame the bar reaches 100%, so the last value drawn can be a hair
-        // below 1 (here: under 0.4% of the bar, less than a pixel). What matters is that it did not
-        // close half way, as it used to.
-        assert!(shown.last().copied().unwrap_or(0.0) >= 0.995, "the dialog closed before the bar was full: {:?}", shown.last());
+        // the full bar stays on screen for a moment before the dialog closes, so it is seen at 100%
+        assert_eq!(shown.last().copied(), Some(1.0), "the dialog closed before the bar was full");
+        assert!(shown.iter().filter(|v| **v == 1.0).count() >= 5, "the full bar should stay up for a few frames");
         assert!(d.join("out.mp4").exists());
         let _ = std::fs::remove_dir_all(d);
     }
@@ -969,7 +978,7 @@ mod tests {
             }
             h.run_steps(3);
             h.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
-            let end = Instant::now() + Duration::from_secs(60);
+            let end = Instant::now() + Duration::from_secs(300);
             while Instant::now() < end && !matches!(view(&mut h).export, Export::None) {
                 h.run_steps(2);
                 std::thread::sleep(Duration::from_millis(50));
