@@ -5,7 +5,9 @@
 
 use crate::ffmpeg::find_ffmpeg;
 use crate::i18n::tr;
+use std::collections::HashMap;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 
 /// A device: the label shown to the user and the value ffmpeg needs.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,12 +60,12 @@ pub fn input_args(cfg: &CaptureConfig) -> Result<Vec<String>, String> {
             cfg.audio.clone(),
         ])
     } else if cfg!(target_os = "macos") {
-        let fps = if cfg.standard == "NTSC" { "29.97" } else { "25" };
+        let fps = macos_framerate(&cfg.video, &cfg.standard);
         Ok(vec![
             s("-f"),
             s("avfoundation"),
             s("-framerate"),
-            s(fps),
+            fps,
             s("-i"),
             format!("{}:none", cfg.video),
             s("-f"),
@@ -87,6 +89,66 @@ pub fn input_args(cfg: &CaptureConfig) -> Result<Vec<String>, String> {
     } else {
         Err(tr("Capture is not supported on this platform").to_string())
     }
+}
+
+/// The frame rate to ask AVFoundation for. It only accepts a rate the device really offers (a webcam may
+/// have only 30, a capture card 25 or 29.97), so ask the device and take the one closest to the standard.
+fn macos_framerate(device: &str, standard: &str) -> String {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+    let rates = {
+        let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+        cache.entry(device.to_string()).or_insert_with(|| probe_avfoundation_rates(device)).clone()
+    };
+    pick_framerate(&rates, standard).unwrap_or_else(|| default_framerate(standard).to_string())
+}
+
+fn default_framerate(standard: &str) -> &'static str {
+    if standard == "NTSC" {
+        "29.97"
+    } else {
+        "25"
+    }
+}
+
+/// Ask ffmpeg for a frame rate no device has: it refuses and prints the modes the device does have.
+fn probe_avfoundation_rates(device: &str) -> Vec<String> {
+    let Some(ff) = find_ffmpeg() else { return vec![] };
+    let Ok(out) = Command::new(ff)
+        .args(["-hide_banner", "-f", "avfoundation", "-framerate", "1", "-i"])
+        .arg(format!("{device}:none"))
+        .args(["-t", "0.1", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return vec![];
+    };
+    parse_avfoundation_rates(&String::from_utf8_lossy(&out.stderr))
+}
+
+/// The rates in ffmpeg's list of supported modes, e.g. `1280x720@[30.000000 30.000000]fps` gives
+/// `30.000000` (the text is kept as the device wrote it, because that is what it will accept).
+pub fn parse_avfoundation_rates(text: &str) -> Vec<String> {
+    let mut rates: Vec<String> = vec![];
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once("@[") else { continue };
+        let Some((range, _)) = rest.split_once("]fps") else { continue };
+        for r in range.split_whitespace() {
+            if r.parse::<f64>().is_ok() && !rates.iter().any(|x| x == r) {
+                rates.push(r.to_string());
+            }
+        }
+    }
+    rates
+}
+
+/// The offered rate closest to the video standard (25 for PAL, 29.97 for NTSC).
+pub fn pick_framerate(rates: &[String], standard: &str) -> Option<String> {
+    let want: f64 = default_framerate(standard).parse().unwrap();
+    rates
+        .iter()
+        .filter_map(|r| r.parse::<f64>().ok().map(|v| (r, (v - want).abs())))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(r, _)| r.clone())
 }
 
 /// Arguments for a standalone ffmpeg that only reads the audio input (the monitor).
@@ -329,6 +391,38 @@ mod tests {
             [("0", "FaceTime HD Camera"), ("1", "USB Capture")]
         );
         assert_eq!(a.iter().map(|d| d.value.as_str()).collect::<Vec<_>>(), ["0", "1"]);
+    }
+
+    // what ffmpeg really printed on a MacBook Air M1 when asked for 25 fps from the FaceTime HD camera
+    const FACETIME_ERROR: &str = "[in#0 @ 0x7ca7010000] Selected framerate (25.000000) is not supported by the device.\n\
+        [in#0 @ 0x7ca7010000] Supported modes:\n\
+        [in#0 @ 0x7ca7010000]   1280x720@[30.000000 30.000000]fps\n\
+        [in#0 @ 0x7ca7010000]   640x480@[30.000000 30.000000]fps\n\
+        [in#0 @ 0x7ca6c3c000] Error opening input: Input/output error\n";
+
+    #[test]
+    fn avfoundation_modes_are_read_from_the_error() {
+        assert_eq!(parse_avfoundation_rates(FACETIME_ERROR), ["30.000000"]);
+        assert!(parse_avfoundation_rates("nothing useful here\n").is_empty());
+        let card =
+            "[avfoundation @ 0x1]   720x576@[25.000000 25.000000]fps\n[avfoundation @ 0x1]   720x480@[29.970030 29.970030]fps\n";
+        assert_eq!(parse_avfoundation_rates(card), ["25.000000", "29.970030"]);
+    }
+
+    #[test]
+    fn the_rate_asked_for_is_one_the_device_offers() {
+        // the webcam has only 30: asking for 25 or 29.97 would fail, so use what it has, for both standards
+        let webcam = parse_avfoundation_rates(FACETIME_ERROR);
+        assert_eq!(pick_framerate(&webcam, "PAL").as_deref(), Some("30.000000"));
+        assert_eq!(pick_framerate(&webcam, "NTSC").as_deref(), Some("30.000000"));
+        // a card with both: each standard gets its own, written the way the device wrote it
+        let card = vec!["25.000000".to_string(), "29.970030".to_string(), "50.000000".to_string()];
+        assert_eq!(pick_framerate(&card, "PAL").as_deref(), Some("25.000000"));
+        assert_eq!(pick_framerate(&card, "NTSC").as_deref(), Some("29.970030"));
+        // nothing known: the caller falls back to the standard's own rate
+        assert_eq!(pick_framerate(&[], "PAL"), None);
+        assert_eq!(default_framerate("PAL"), "25");
+        assert_eq!(default_framerate("NTSC"), "29.97");
     }
 
     #[test]
