@@ -213,6 +213,7 @@ pub struct EditorView {
     texture: Option<TextureHandle>,
     pub status: String,
     export: Export,
+    export_bar: ui::SmoothBar,
 }
 
 impl EditorView {
@@ -228,6 +229,7 @@ impl EditorView {
             texture: None,
             status: tr("Click the timeline to move · drag the yellow edges to trim · double-click a clip to rename it · mouse wheel to zoom").to_string(),
             export: Export::None,
+            export_bar: ui::SmoothBar::default(),
             path,
             player,
             thumbs,
@@ -577,27 +579,37 @@ impl EditorView {
                 }
             }
             Export::Running(h) => {
-                if let Some(res) = h.result() {
-                    match res {
-                        Ok(msg) => self.status = msg,
-                        Err(e) => {
-                            self.status = e.clone();
-                            self.export = Export::Failed(e);
-                        }
-                    }
-                } else {
-                    ui::dialog(ctx, "export-progress", tr("Exporting…"), 400.0, |ui| {
-                        ui.add(egui::ProgressBar::new(h.progress()).show_percentage().desired_height(14.0));
-                        ui.add_space(8.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui::secondary_button(ui, tr("Cancel")).clicked() {
-                                h.cancel();
-                            }
-                        });
-                    });
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                    self.export = Export::Running(h);
+                let result = h.result();
+                if let Some(Err(e)) = &result {
+                    self.status = e.clone();
+                    self.export = Export::Failed(e.clone());
+                    return;
                 }
+                // The work is done when the result is in; the bar then glides to 100% before closing.
+                let target = if result.is_some() { 1.0 } else { h.progress() };
+                let dt = ctx.input(|i| i.stable_dt).min(0.1);
+                let shown = self.export_bar.step(target, dt);
+                if let (Some(Ok(msg)), true) = (&result, self.export_bar.full()) {
+                    self.status = msg.clone();
+                    self.export_bar = ui::SmoothBar::default();
+                    return; // closed
+                }
+                ui::dialog(ctx, "export-progress", tr("Exporting…"), 400.0, |ui| {
+                    ui.add(egui::ProgressBar::new(shown).show_percentage().desired_height(14.0).animate(result.is_none()));
+                    ui.add_space(8.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if result.is_none() && ui::secondary_button(ui, tr("Cancel")).clicked() {
+                            h.cancel();
+                        }
+                    });
+                });
+                // draw at full speed while the bar is moving, otherwise just keep polling
+                if self.export_bar.moving(target) {
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                self.export = Export::Running(h);
             }
             Export::Failed(msg) => {
                 let close = ui::dialog(ctx, "export-failed", tr("Export"), 480.0, |ui| {
@@ -815,5 +827,49 @@ mod tests {
             r.checked = false;
         }
         assert!(d.selected().is_empty());
+    }
+
+    #[test]
+    fn the_progress_bar_glides_and_reaches_full_before_the_dialog_closes() {
+        need_ffmpeg!();
+        let d = temp_dir("ed-progress");
+        let f = d.join("tape.mp4");
+        synth(&f, 40);
+        let mut h = rig(f);
+        view(&mut h).edit.split(20.0);
+        view(&mut h).open_export();
+        h.run_steps(5);
+        if let Export::Dialog(dlg) = &mut view(&mut h).export {
+            dlg.file = d.join("out.mp4").display().to_string();
+        }
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
+
+        // one frame every 20 ms: record what the bar shows while the progress dialog is up
+        let mut shown: Vec<f32> = vec![];
+        let end = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < end {
+            h.step();
+            match &view(&mut h).export {
+                Export::Running(_) => shown.push(view(&mut h).export_bar.value()),
+                Export::None => break,
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(view(&mut h).export, Export::None), "the export did not finish");
+        let distinct = {
+            let mut v = shown.clone();
+            v.dedup();
+            v.len()
+        };
+        let biggest = shown.windows(2).map(|w| w[1] - w[0]).fold(0.0f32, f32::max);
+        println!("{} frames, {distinct} distinct values, biggest step {biggest:.3}, last {:?}", shown.len(), shown.last());
+        assert!(distinct >= 15, "the bar only showed {distinct} different values");
+        assert!(biggest < 0.1, "the bar jumped {biggest} in one frame");
+        assert!(shown.windows(2).all(|w| w[1] >= w[0]), "the bar went backwards");
+        assert_eq!(shown.last().copied(), Some(1.0), "the dialog closed before the bar was full");
+        assert!(d.join("out.mp4").exists());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

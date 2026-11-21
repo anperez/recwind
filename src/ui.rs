@@ -135,3 +135,97 @@ pub fn icon_text_button(ui: &mut Ui, icon: &str, text: &str, enabled: bool) -> R
     let img = icon_image(icon, ui.visuals().text_color()).fit_to_exact_size(Vec2::splat(16.0));
     ui.add_enabled(enabled, egui::Button::image_and_text(img, label_text(text)).min_size(Vec2::new(0.0, 28.0)))
 }
+
+/// Makes a progress bar glide towards the real value instead of jumping each time a new value arrives.
+/// It never goes backwards, and once the real value is 100% it finishes the last stretch quickly.
+#[derive(Default)]
+pub struct SmoothBar {
+    shown: f32,
+}
+
+impl SmoothBar {
+    /// Move towards `target` (0..=1) over `dt` seconds and return what to draw.
+    pub fn step(&mut self, target: f32, dt: f32) -> f32 {
+        let target = target.clamp(0.0, 1.0);
+        if target > self.shown {
+            // closes ~10% of the remaining gap per frame at 60 fps (never slower than 0.4 progress/s)
+            let k = 1.0 - (-dt * 7.0).exp();
+            let step = ((target - self.shown) * k).max(dt * 0.4).min(target - self.shown);
+            self.shown += step;
+        }
+        if target >= 1.0 && 1.0 - self.shown < 0.004 {
+            self.shown = 1.0;
+        }
+        self.shown
+    }
+
+    /// What is being drawn now (the tests read it).
+    #[cfg(test)]
+    pub fn value(&self) -> f32 {
+        self.shown
+    }
+
+    /// True once the bar is full.
+    pub fn full(&self) -> bool {
+        self.shown >= 1.0
+    }
+
+    /// True while it still has to move to reach `target`.
+    pub fn moving(&self, target: f32) -> bool {
+        (target - self.shown).abs() > 0.001
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run the bar at 60 fps while the real value only changes every `every` frames, like ffmpeg's reports.
+    fn run(reports: &[f32], every: usize) -> Vec<f32> {
+        let mut bar = SmoothBar::default();
+        let mut drawn = vec![];
+        for (i, target) in reports.iter().enumerate() {
+            for _ in 0..every {
+                drawn.push(bar.step(*target, 1.0 / 60.0));
+            }
+            let _ = i;
+        }
+        drawn
+    }
+
+    #[test]
+    fn glides_instead_of_jumping() {
+        // the real value jumps 30% at a time, every half second (what a 0.5 s report period gives)
+        let drawn = run(&[0.0, 0.3, 0.6, 0.9, 1.0], 30);
+        let biggest = drawn.windows(2).map(|w| w[1] - w[0]).fold(0.0f32, f32::max);
+        assert!(biggest < 0.05, "the bar moved {biggest} in one frame");
+        assert!(drawn.windows(2).all(|w| w[1] >= w[0]), "it must never go backwards");
+        assert!(drawn.last().copied() == Some(1.0), "it must reach 100%: {:?}", drawn.last());
+    }
+
+    #[test]
+    fn never_runs_ahead_of_the_real_value() {
+        let drawn = run(&[0.2, 0.2, 0.2], 60);
+        assert!(drawn.iter().all(|v| *v <= 0.2 + 1e-6), "overshot: {:?}", drawn.iter().cloned().fold(0.0, f32::max));
+        assert!(drawn.last().unwrap() > &0.15, "it should have caught up with 0.2 by then");
+    }
+
+    #[test]
+    fn finishes_quickly_once_the_work_is_done() {
+        let mut bar = SmoothBar::default();
+        bar.step(0.5, 1.0 / 60.0);
+        let mut frames = 0;
+        while !bar.full() && frames < 600 {
+            bar.step(1.0, 1.0 / 60.0);
+            frames += 1;
+        }
+        assert!(bar.full() && frames < 60, "took {frames} frames (>1 s) to fill");
+    }
+
+    #[test]
+    fn stands_still_when_there_is_nothing_to_do() {
+        let mut bar = SmoothBar::default();
+        assert_eq!(bar.step(0.0, 1.0 / 60.0), 0.0);
+        assert!(!bar.moving(0.0));
+    }
+}

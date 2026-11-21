@@ -134,7 +134,7 @@ fn run_jobs(
     let mut done = 0.0;
     for job in jobs {
         let mut child = Command::new(&ffmpeg)
-            .args(["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-progress", "pipe:1"])
+            .args(["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-stats_period", "0.1", "-progress", "pipe:1"])
             .args(&job.args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -306,6 +306,31 @@ mod tests {
         let h = start(vec![clip_job(&d.join("missing.mp4"), 0.0, 1.0, &d.join("o.mp4"))], noop());
         let r = wait(&h);
         assert!(r.is_err() && !r.unwrap_err().is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// How smoothly the progress arrives: the UI can only draw what it is told.
+    #[test]
+    fn progress_arrives_in_many_small_steps() {
+        need_ffmpeg!();
+        let d = temp_dir("steps");
+        let src = d.join("src.mp4");
+        synth(&src, 40);
+        let out = d.join("out.mp4");
+        let h = start(vec![clip_job(&src, 0.0, 40.0, &out)], noop());
+        let mut seen: Vec<f32> = vec![];
+        let t0 = std::time::Instant::now();
+        while h.result().is_none() && t0.elapsed().as_secs() < 60 {
+            let p = h.progress();
+            if seen.last() != Some(&p) {
+                seen.push(p);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        println!("{} distinct progress values in {:.1}s: {:?}", seen.len(), t0.elapsed().as_secs_f32(), seen);
+        let biggest = seen.windows(2).map(|w| w[1] - w[0]).fold(0.0f32, f32::max);
+        assert!(seen.len() >= 8, "only {} updates", seen.len());
+        assert!(biggest < 0.2, "the biggest jump was {biggest}");
         let _ = std::fs::remove_dir_all(d);
     }
 }
