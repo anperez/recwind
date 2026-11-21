@@ -1,0 +1,56 @@
+# Builds the macOS disk image and attaches it to an existing release. Run by hand (Actions > release-macos >
+# Run workflow, giving the tag, e.g. v0.1.0) once you have a runner labelled `macos`. It is not part of the
+# tag-triggered release because, without such a runner, the job would wait for one forever.
+#
+# The build uses Apple's tools (iconutil, hdiutil, codesign) and links Apple's frameworks, so it cannot run
+# on Linux. To build it on your own Mac instead, see "macOS" in the README.
+name: release-macos
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach the disk image to (e.g. v0.1.0)"
+        required: true
+
+env:
+  TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+  API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  macos:
+    runs-on: macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - name: Rust
+        run: packaging/ci/install-rust.sh aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build a universal binary (Apple Silicon + Intel)
+        run: |
+          . "$HOME/.cargo/env"
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/universal
+          lipo -create -output target/universal/recwind \
+            target/aarch64-apple-darwin/release/recwind target/x86_64-apple-darwin/release/recwind
+      - name: ffmpeg to bundle (optional)
+        # Set the repository variables FFMPEG_MACOS_ARM64_URL and FFMPEG_MACOS_X86_64_URL to zip files
+        # that contain static `ffmpeg` and `ffprobe` builds with libx264. Without them the app is
+        # built without ffmpeg and uses the one from Homebrew.
+        env:
+          ARM64_URL: ${{ vars.FFMPEG_MACOS_ARM64_URL }}
+          X86_64_URL: ${{ vars.FFMPEG_MACOS_X86_64_URL }}
+        run: |
+          if [ -z "$ARM64_URL" ] || [ -z "$X86_64_URL" ]; then echo "no ffmpeg to bundle"; exit 0; fi
+          mkdir -p ff/arm64 ff/x86_64 ff/universal
+          curl -fsSL -o ff/arm64.zip "$ARM64_URL" && unzip -oq ff/arm64.zip -d ff/arm64
+          curl -fsSL -o ff/x86_64.zip "$X86_64_URL" && unzip -oq ff/x86_64.zip -d ff/x86_64
+          for t in ffmpeg ffprobe; do
+            lipo -create -output "ff/universal/$t" "$(find ff/arm64 -name $t -type f | head -1)" "$(find ff/x86_64 -name $t -type f | head -1)"
+          done
+          echo "FFMPEG_DIR=$PWD/ff/universal" >> "$GITHUB_ENV"
+      - name: App and disk image
+        run: packaging/macos/build-app.sh "${TAG#v}" target/universal/recwind ${FFMPEG_DIR:-}
+      - name: Publish
+        run: packaging/ci/publish-asset.sh dist/*.dmg

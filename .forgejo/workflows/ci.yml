@@ -7,6 +7,7 @@ on:
       - "packaging/**"
       - ".forgejo/workflows/ffmpeg-check.yml"
       - ".forgejo/workflows/release.yml"
+      - ".forgejo/workflows/release-macos.yml"
       - "README.md"
   pull_request:
 

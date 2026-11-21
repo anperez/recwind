@@ -20,10 +20,10 @@ Pick one. All of them need nothing else except where noted.
 
 | Package | For | What you need |
 |---|---|---|
-| **Flatpak** `Recwind-<version>-x86_64.flatpak` | Linux, any distribution | `flatpak install ./Recwind-*.flatpak`. ffmpeg is inside. |
+| **Flatpak** `Recwind-<version>-x86_64.flatpak` | Linux, any distribution | `flatpak install ./Recwind-*.flatpak`. ffmpeg is inside. Not published yet: [build it yourself](#building-the-flatpak). |
 | **Tarball, bundled** `recwind-<version>-linux-x86_64-bundled.tar.gz` | Linux | Nothing: ffmpeg is inside (about 150 MB). |
 | **Tarball** `recwind-<version>-linux-x86_64.tar.gz` | Linux | `ffmpeg` installed (`apt install ffmpeg`, `dnf install ffmpeg`). About 5 MB. |
-| **Disk image** `Recwind-<version>-macos.dmg` | macOS | See [macOS](#macos). |
+| **Disk image** `Recwind-<version>-macos.dmg` | macOS | Not published yet: [build it yourself](#building-the-macos-app). |
 
 Get them from the project's Releases page. For a tarball, unpack it and run `./install.sh` to install for
 your user (no root needed), or just run `./recwind` from the folder.
@@ -36,6 +36,43 @@ Capturing on macOS (AVFoundation) and Windows (DirectShow) follows ffmpeg's docu
 The app is not signed with an Apple Developer ID. The first time, right-click it and choose **Open**.
 macOS asks for permission to use the camera and the microphone: allow both, or the capture card shows
 nothing. If the disk image was built without ffmpeg, install it with `brew install ffmpeg`.
+
+### Building the macOS app
+
+The pipeline does not build the macOS app (it has no macOS runner), but you can build it on any Mac. You
+need the Xcode command line tools (`xcode-select --install`) and [rustup](https://rustup.rs):
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+cargo build --release --target aarch64-apple-darwin
+cargo build --release --target x86_64-apple-darwin
+mkdir -p target/universal
+lipo -create -output target/universal/recwind \
+  target/aarch64-apple-darwin/release/recwind target/x86_64-apple-darwin/release/recwind
+packaging/macos/build-app.sh 0.1.0 target/universal/recwind     # -> dist/Recwind-0.1.0-macos.dmg
+```
+
+This makes a universal app (Apple Silicon and Intel) without ffmpeg, which then uses the one from Homebrew
+(`brew install ffmpeg`). To bundle ffmpeg, pass a folder with static `ffmpeg` and `ffprobe` builds that
+include libx264 as the third argument of `build-app.sh`. For just your own Mac, build the one target you need
+and skip `lipo`. As said above, the app is not signed with a Developer ID, so the first launch needs
+right-click > **Open**.
+
+### Building the Flatpak
+
+The pipeline does not publish it yet: it needs a runner whose containers can use user namespaces. On your
+own machine you need `flatpak` and `flatpak-builder` and the Flathub remote:
+
+```sh
+flatpak install flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 \
+  org.freedesktop.Sdk.Extension.rust-stable//26.08
+flatpak-builder --user --install --force-clean build-dir packaging/flatpak/app.recwind.Recwind.yml
+flatpak run app.recwind.Recwind
+```
+
+Use `--repo=repo` instead of `--install`, then `flatpak build-bundle repo Recwind.flatpak
+app.recwind.Recwind`, to get a single file you can copy to other machines. Look at the manifest for the exact
+runtime and extensions it expects; the building compiles ffmpeg with x264, so it takes a while.
 
 ## Build from source
 
@@ -207,16 +244,18 @@ To see the interface without a display, build with `--features screenshot` and r
 Pushing a tag like `v0.1.0` runs `.forgejo/workflows/release.yml`, which builds the packages and
 attaches them to a release on Forgejo. The tag must match the version in `Cargo.toml`.
 
-- **Linux** tarballs (with and without ffmpeg) build on a normal `ubuntu-latest` runner.
+- **Linux** tarballs (with and without ffmpeg) build on a normal `ubuntu-latest` runner. The architecture is
+  the runner's: if you have x86_64 and ARM runners, label them so each job runs where you want.
 - **Flatpak** needs a runner whose containers can use user namespaces (`flatpak-builder` runs every
   module inside bubblewrap). The job checks that first and skips itself with a warning if it cannot, so
-  it costs seconds instead of failing after installing the SDK. You can build it by hand with
-  `packaging/flatpak/app.recwind.Recwind.yml`.
-- **macOS** is off by default: set the repository variable `BUILD_MACOS` to `true` once you have a macOS
-  runner (label `macos`), or the job would wait for one forever. The build links Apple's frameworks, which only exist
-  in the macOS SDK, so it cannot be cross-compiled from Linux. To bundle ffmpeg, set the repository
-  variables `FFMPEG_MACOS_ARM64_URL` and `FFMPEG_MACOS_X86_64_URL` to zip files with static `ffmpeg` and
-  `ffprobe` builds that include libx264.
+  it costs seconds instead of failing after installing the SDK. In that case no Flatpak is attached to the
+  release: [build it by hand](#building-the-flatpak).
+- **macOS** is not part of the tag-triggered release: with no runner labelled `macos` the job would wait
+  forever. `.forgejo/workflows/release-macos.yml` is run by hand (giving the tag) once you have such a
+  runner; until then, [build it on a Mac](#building-the-macos-app). The build links Apple's frameworks, so it
+  cannot be cross-compiled from Linux. To bundle ffmpeg, set the repository variables
+  `FFMPEG_MACOS_ARM64_URL` and `FFMPEG_MACOS_X86_64_URL` to zip files with static `ffmpeg` and `ffprobe`
+  builds that include libx264.
 - A token with permission to create releases can be stored as the secret `RELEASE_TOKEN`; otherwise the
   job token is used.
 
