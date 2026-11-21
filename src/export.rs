@@ -350,9 +350,11 @@ mod tests {
         need_ffmpeg!();
         let d = temp_dir("steps");
         let src = d.join("src.mp4");
-        synth(&src, 40);
+        // long enough to take several seconds even on a fast machine: progress is reported every 0.1 s, so
+        // an export that finishes in half a second cannot show more than a handful of steps
+        synth(&src, 400);
         let out = d.join("out.mp4");
-        let h = start(vec![clip_job(&src, 0.0, 40.0, &out, &Encoding::default())], noop());
+        let h = start(vec![clip_job(&src, 0.0, 400.0, &out, &Encoding::default())], noop());
         let mut seen: Vec<f32> = vec![];
         let t0 = std::time::Instant::now();
         while h.result().is_none() && t0.elapsed().as_secs() < 300 {
