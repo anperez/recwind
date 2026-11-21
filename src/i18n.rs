@@ -91,7 +91,10 @@ mod tests {
     fn fills_placeholders() {
         let _g = LOCK.lock().unwrap();
         set(Lang::Es);
-        assert_eq!(trf("Saved: {path}", &[("path", "/a/b.mp4".into())]), "Guardado: /a/b.mp4");
+        assert_eq!(
+            trf("{n} of {total} selected · {dur}", &[("n", "2".into()), ("total", "3".into()), ("dur", "00:01:00".into())]),
+            "2 de 3 seleccionados · 00:01:00"
+        );
         set(Lang::En);
         assert_eq!(trf("{n} clips", &[("n", "3".into())]), "3 clips");
     }

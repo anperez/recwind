@@ -40,6 +40,12 @@ fn body(name: &str) -> &'static str {
         "settings" => {
             r#"<path d="M4 6h10M18 6h2"/><path d="M4 12h4M12 12h8"/><path d="M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#
         }
+        "cog" => {
+            r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"#
+        }
+        "open" => {
+            r#"<path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/>"#
+        }
         "volume" => r#"<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>"#,
         "volume-off" => r#"<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>"#,
         "refresh" => r#"<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>"#,
@@ -50,7 +56,7 @@ fn body(name: &str) -> &'static str {
 
 /// Every icon, used by the tests to check each one has a drawing.
 #[cfg(test)]
-pub const ALL: [&str; 23] = [
+pub const ALL: [&str; 24] = [
     "record",
     "pause",
     "stop",
@@ -68,7 +74,8 @@ pub const ALL: [&str; 23] = [
     "undo",
     "redo",
     "pencil",
-    "settings",
+    "cog",
+    "open",
     "volume",
     "volume-off",
     "camera",
@@ -116,6 +123,10 @@ pub fn icon_button(ui: &mut Ui, name: &str, size: f32, color: Option<Color32>, e
         let base = color.unwrap_or_else(|| visuals.text_color());
         let c = if enabled { base } else { base.gamma_multiply(0.35) };
         icon_image(name, c).paint_at(ui, rect.shrink(pad));
+    }
+    // an icon has no text: the tooltip is also its accessible name (screen readers, and the tests)
+    if !tooltip.is_empty() {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip));
     }
     if tooltip.is_empty() {
         response

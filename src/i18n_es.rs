@@ -3,7 +3,6 @@
 
 pub static ES: &[(&str, &str)] = &[
     (" (of {dur})", " (de {dur})"),
-    ("&File", "&Archivo"),
     ("A recording is in progress. Stop and quit?", "Hay una grabación en curso. ¿Parar y salir?"),
     ("Already exists:\n{files}\nOverwrite?", "Ya existe:\n{files}\n¿Sobrescribir?"),
     ("Audio input", "Entrada de audio"),
@@ -13,7 +12,6 @@ pub static ES: &[(&str, &str)] = &[
     ("Capture", "Captura"),
     ("Capture is not supported on this platform", "La captura no está soportada en esta plataforma"),
     ("Capture settings", "Ajustes de captura"),
-    ("Capture settings…", "Ajustes de captura…"),
     ("Choose capture card…", "Elegir capturadora…"),
     ("Choose the clips to export. You can rename them here.", "Elige los cortes a exportar. Aquí puedes cambiarles el nombre."),
     ("Choose the destination file…", "Elegir el fichero de destino…"),
@@ -53,7 +51,6 @@ pub static ES: &[(&str, &str)] = &[
     ("OK", "Aceptar"),
     ("One file per clip, named after the clip", "Un fichero por corte, con el nombre del corte"),
     ("Open a video to edit it (Ctrl+O)", "Abre un vídeo para editarlo (Ctrl+O)"),
-    ("Open for editing…", "Abrir para editar…"),
     ("Open the last recording in the editor", "Abrir la última grabación en el editor"),
     ("Overwrite", "Sobrescribir"),
     ("PAL: Europe and most of the world. NTSC: North America and Japan.", "PAL: Europa y la mayor parte del mundo. NTSC: Norteamérica y Japón."),
@@ -74,6 +71,7 @@ pub static ES: &[(&str, &str)] = &[
     ("Resume", "Reanudar"),
     ("Save", "Guardar"),
     ("Save as", "Guardar como"),
+    ("Saved", "Guardado"),
     ("Saved: {path}", "Guardado: {path}"),
     ("Selected clip ends at the current position", "El corte seleccionado acaba en la posición actual"),
     ("Selected clip starts at the current position", "El corte seleccionado empieza en la posición actual"),

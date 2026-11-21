@@ -142,9 +142,20 @@ pub fn ok_row(ui: &mut Ui, text: &str) -> bool {
     done || ui.input(|i| i.key_pressed(Key::Escape))
 }
 
-/// A tab of the main window: icon and text, filled when it is the current one.
-pub fn tab(ui: &mut Ui, icon: &str, text: &str, selected: bool, enabled: bool, tooltip: &str) -> Response {
-    let color = if selected { Color32::WHITE } else { ui.visuals().text_color() };
+/// Amber, used for "paused".
+pub const AMBER: Color32 = Color32::from_rgb(0xf5, 0xa6, 0x23);
+
+/// A tab of the main window: icon and text, filled when it is the current one. `dim` greys it out but
+/// keeps it clickable (the Editor tab with nothing open: clicking it asks for a video). `badge` puts a
+/// small coloured dot on the tab (the recording indicator).
+pub fn tab(ui: &mut Ui, icon: &str, text: &str, selected: bool, dim: bool, badge: Option<Color32>, tooltip: &str) -> Response {
+    let color = if selected {
+        Color32::WHITE
+    } else if dim {
+        ui.visuals().text_color().gamma_multiply(0.55)
+    } else {
+        ui.visuals().text_color()
+    };
     let img = icon_image(icon, color).fit_to_exact_size(Vec2::splat(16.0));
     let mut b = egui::Button::image_and_text(img, label_text(text).color(color)).min_size(Vec2::new(0.0, 28.0));
     if selected {
@@ -152,11 +163,16 @@ pub fn tab(ui: &mut Ui, icon: &str, text: &str, selected: bool, enabled: bool, t
     } else {
         b = b.fill(Color32::TRANSPARENT);
     }
-    let r = ui.add_enabled(enabled, b);
+    let r = ui.add(b);
+    if let Some(c) = badge {
+        let at = r.rect.right_top() + Vec2::new(-7.0, 7.0);
+        ui.painter().circle_filled(at, 4.5, c);
+        ui.painter().circle_stroke(at, 4.5, egui::Stroke::new(1.0_f32, Color32::from_black_alpha(120)));
+    }
     if tooltip.is_empty() {
         r
     } else {
-        r.on_hover_text(tooltip).on_disabled_hover_text(tooltip)
+        r.on_hover_text(tooltip)
     }
 }
 

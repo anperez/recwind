@@ -41,6 +41,9 @@ pub struct App {
     pick: Option<Pick>,
     status: String,
     first_frame: bool,
+    /// Tests only: how many times a file dialog was asked for
+    #[cfg(test)]
+    open_requests: usize,
     #[cfg(feature = "screenshot")]
     dev: crate::devtools::Dev,
 }
@@ -66,6 +69,8 @@ impl App {
             pick: None,
             status: audio_err.map(|e| format!("Audio: {e}")).unwrap_or_default(),
             first_frame: true,
+            #[cfg(test)]
+            open_requests: 0,
             #[cfg(feature = "screenshot")]
             dev: crate::devtools::Dev::from_env(),
         };
@@ -221,32 +226,47 @@ impl App {
         }
     }
 
-    fn menu_bar(&mut self, ui: &mut Ui) {
+    /// The top bar: the two tabs on the left, the settings cog on the right. There is no menu: the only
+    /// things it held were "open a video", which the Editor tab does, and "settings", which is the cog.
+    fn top_bar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button(tr("&File").replace('&', ""), |ui| {
-                if ui.button(format!("{}    Ctrl+O", tr("Open for editing…"))).clicked() {
-                    self.choose_file(&ctx);
-                    ui.close();
-                }
-                if ui.button(format!("{}    Ctrl+,", tr("Capture settings…"))).clicked() {
-                    self.open_settings();
-                    ui.close();
-                }
-            });
-            ui.separator();
-            if ui::tab(ui, "camera", tr("Capture"), self.tab == Tab::Capture, true, "").clicked() {
+        let has_editor = self.editor.is_some();
+        let idle = self.capture.state == capture_view::RecState::Idle;
+        ui.horizontal(|ui| {
+            // a dot on the Capture tab tells you a recording is running even when you are in the editor
+            let badge = capture_view::rec_indicator(self.capture.state);
+            if ui::tab(ui, "camera", tr("Capture"), self.tab == Tab::Capture, false, badge, "").clicked() {
                 self.tab = Tab::Capture;
             }
-            let has_editor = self.editor.is_some();
+            // With nothing open, the Editor tab is greyed out but still works: it asks for a video.
             let tip = if has_editor { "" } else { tr("Open a video to edit it (Ctrl+O)") };
-            if ui::tab(ui, "film", tr("Editor"), self.tab == Tab::Editor, has_editor, tip).clicked() {
-                self.tab = Tab::Editor;
+            if ui::tab(ui, "film", tr("Editor"), self.tab == Tab::Editor, !has_editor, None, tip).clicked() {
+                if has_editor {
+                    self.tab = Tab::Editor;
+                } else {
+                    self.choose_file(&ctx);
+                }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let cog = icon_button(ui, "cog", 20.0, None, idle, &format!("{} (Ctrl+,)", tr("Capture settings")));
+                if cog.clicked() {
+                    self.open_settings();
+                }
+                if has_editor && icon_button(ui, "open", 20.0, None, true, tr("Open a video to edit it (Ctrl+O)")).clicked() {
+                    self.choose_file(&ctx);
+                }
+            });
         });
     }
 
     fn choose_file(&mut self, ctx: &Context) {
+        #[cfg(test)]
+        {
+            self.open_requests += 1; // a test must not open a real file dialog
+            let _ = ctx;
+            return;
+        }
+        #[allow(unreachable_code)]
         if self.pick.is_none() {
             let dir = self
                 .capture
@@ -330,7 +350,7 @@ impl eframe::App for App {
             None => {}
         }
 
-        egui::Panel::top("menu").show_inside(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("menu").show_inside(ui, |ui| self.top_bar(ui));
 
         let status = match (self.tab, &self.editor) {
             (Tab::Editor, Some(e)) => e.status.clone(),
@@ -375,6 +395,7 @@ impl App {
                 "settings" => self.open_settings(),
                 "close" => self.dialog = None,
                 "recording" => self.capture.demo_recording(),
+                "paused" => self.capture.demo_paused(),
                 "progress" => {
                     if let Some(e) = self.editor.as_mut() {
                         e.demo_progress();
@@ -407,7 +428,7 @@ mod tests {
                     a.settings = Settings::default();
                     a
                 });
-                egui::Panel::top("menu").show_inside(ui, |ui| a.menu_bar(ui));
+                egui::Panel::top("menu").show_inside(ui, |ui| a.top_bar(ui));
                 a.settings_ui(ui.ctx());
             },
             None,
@@ -421,13 +442,39 @@ mod tests {
     }
 
     #[test]
-    fn the_editor_tab_is_disabled_until_a_video_is_open() {
+    fn the_editor_tab_asks_for_a_video_when_there_is_none() {
         let mut h = harness();
-        let editor = h.get_by_role_and_label(egui::accesskit::Role::Button, "Editor");
-        assert!(editor.accesskit_node().is_disabled(), "no video yet: the Editor tab should be disabled");
-        let capture = h.get_by_role_and_label(egui::accesskit::Role::Button, "Capture");
-        assert!(!capture.accesskit_node().is_disabled());
         assert!(app(&mut h).tab == Tab::Capture);
+        // greyed out in looks, but it works: clicking it asks for a video instead of doing nothing
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Editor").click();
+        h.run_steps(10);
+        assert_eq!(app(&mut h).open_requests, 1, "it should ask for a video to open");
+        assert!(app(&mut h).tab == Tab::Capture, "and stay on Capture until there is something to edit");
+        // the Capture tab simply selects the screen
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Capture").click();
+        h.run_steps(10);
+        assert_eq!(app(&mut h).open_requests, 1);
+    }
+
+    #[test]
+    fn there_is_no_menu_and_the_cog_opens_the_settings() {
+        let mut h = harness();
+        assert!(h.query_by_label("File").is_none(), "the File menu is gone");
+        assert!(app(&mut h).dialog.is_none());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Capture settings (Ctrl+,)").click();
+        h.run_steps(10);
+        assert!(app(&mut h).dialog.is_some(), "the cog should open the settings");
+        assert!(h.query_by_label("Capture settings").is_some());
+    }
+
+    #[test]
+    fn the_cog_cannot_be_used_while_recording() {
+        let mut h = harness();
+        app(&mut h).capture.state = capture_view::RecState::Recording;
+        h.run_steps(10);
+        let cog = h.get_by_role_and_label(egui::accesskit::Role::Button, "Capture settings (Ctrl+,)");
+        assert!(cog.accesskit_node().is_disabled(), "the cog is off while a recording is running");
+        app(&mut h).capture.state = capture_view::RecState::Idle;
     }
 
     #[test]

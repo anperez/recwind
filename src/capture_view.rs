@@ -241,7 +241,8 @@ impl CaptureView {
             Finalized::NothingRecorded => tr("Nothing was recorded").to_string(),
             Finalized::Saved => {
                 self.last_file = Some(self.final_path.clone());
-                trf("Saved: {path}", &[("path", self.final_path.display().to_string())])
+                // the path is in the box above and the size next to it, so there is nothing to repeat
+                tr("Saved").to_string()
             }
             Finalized::Failed(e) => e,
         };
@@ -376,7 +377,12 @@ impl CaptureView {
                 let idle = self.state == RecState::Idle;
                 let busy = self.state == RecState::Finalizing;
                 let rec_tip = format!("{} (R)", tr(if idle { "Record" } else { "Resume" }));
-                if icon_button(ui, "record", 28.0, Some(RED), !busy && self.state != RecState::Recording, &rec_tip).clicked() {
+                let rec = icon_button(ui, "record", 28.0, Some(RED), !busy && self.state != RecState::Recording, &rec_tip);
+                if self.state == RecState::Recording {
+                    // marked as "on", like a lit record button
+                    ui.painter().rect_stroke(rec.rect, 6.0, egui::Stroke::new(2.0_f32, RED), egui::StrokeKind::Inside);
+                }
+                if rec.clicked() {
                     action = self.start_or_resume(settings);
                 }
                 if icon_button(ui, "pause", 28.0, None, self.state == RecState::Recording, &format!("{} (P)", tr("Pause")))
@@ -394,16 +400,8 @@ impl CaptureView {
                     t = t.color(RED);
                 }
                 ui.label(t);
-                if self.size_bytes > 0 {
-                    // how big the file is getting: it grows while recording and stays as the final size afterwards
-                    ui.label(
-                        RichText::new(ui::format_size(self.size_bytes))
-                            .monospace()
-                            .size(16.0)
-                            .color(ui.visuals().text_color().gamma_multiply(0.8)),
-                    )
-                    .on_hover_text(tr("Size of the recording"));
-                }
+                // "elapsed / limit": it reads as a count towards the maximum
+                ui.label(RichText::new("/").size(20.0).color(ui.visuals().text_color().gamma_multiply(0.5)));
                 ui.add_enabled(idle, egui::DragValue::new(&mut self.max_min).range(1..=600).suffix(" min"))
                     .on_hover_text(tr("Maximum duration of the recording"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -424,12 +422,38 @@ impl CaptureView {
             ui.horizontal(|ui| {
                 let idle = self.state == RecState::Idle;
                 let buttons = 4.0 * (22.0 + 12.0 + ui.spacing().item_spacing.x);
-                let hint =
-                    trf("Temporary file in {dir} (new name for each recording)", &[("dir", temp_dir().display().to_string())]);
-                ui.add_sized(
-                    [ui.available_width() - buttons, 24.0],
-                    egui::TextEdit::singleline(&mut self.path_text.as_str()).hint_text(hint),
-                );
+                // The file name with its size right after it: it grows while recording and stays as the final
+                // size afterwards. The name is cut short with "…" if it does not fit, never the size.
+                let size_text = (self.size_bytes > 0).then(|| ui::format_size(self.size_bytes));
+                let size_font = egui::FontId::monospace(16.0);
+                let size_width = size_text
+                    .as_ref()
+                    .map(|s| {
+                        ui.painter().layout_no_wrap(s.clone(), size_font.clone(), Color32::WHITE).size().x
+                            + ui.spacing().item_spacing.x
+                            + 4.0
+                    })
+                    .unwrap_or(0.0);
+                let room = (ui.available_width() - buttons - size_width).max(60.0);
+                let (name, name_color) = if self.path_text.is_empty() {
+                    (
+                        trf(
+                            "Temporary file in {dir} (new name for each recording)",
+                            &[("dir", temp_dir().display().to_string())],
+                        ),
+                        ui.visuals().weak_text_color(),
+                    )
+                } else {
+                    (self.path_text.clone(), ui.visuals().text_color())
+                };
+                let name_width =
+                    ui.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(14.5), name_color).size().x.min(room);
+                ui.add_sized([name_width + 2.0, 24.0], egui::Label::new(RichText::new(name).color(name_color)).truncate());
+                if let Some(s) = size_text {
+                    ui.label(RichText::new(s).font(size_font).strong()).on_hover_text(tr("Size of the recording"));
+                }
+                // push the buttons to the right edge
+                ui.add_space((ui.available_width() - buttons).max(0.0));
                 if icon_button(ui, "file", 22.0, None, idle, tr("Choose the destination file…")).clicked() {
                     let dir = self.custom_path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).or_else(dirs::video_dir);
                     self.pick = Some(dialogs::save_file(dir, "recwind.mp4".into(), ("MP4", &["mp4"]), repaint_fn(&ctx)));
@@ -466,6 +490,7 @@ impl CaptureView {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
             ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+            let on_air = rec_indicator(self.state);
             if let Some(tex) = &self.texture {
                 let img = tex.size_vec2();
                 let scale = (rect.width() / img.x).min(rect.height() / img.y);
@@ -491,6 +516,11 @@ impl CaptureView {
                         action = Some(Action::OpenSettings);
                     }
                 }
+            }
+            // While recording the picture gets a red frame and a REC badge; amber when paused
+            if let Some(color) = on_air {
+                let now = ui.input(|i| i.time);
+                paint_rec_overlay(ui, rect, self.state, color, now);
             }
         });
 
@@ -571,6 +601,31 @@ impl CaptureView {
     }
 }
 
+/// The colour that says what the recorder is doing: red while recording, amber while paused.
+pub fn rec_indicator(state: RecState) -> Option<Color32> {
+    match state {
+        RecState::Recording => Some(RED),
+        RecState::Paused => Some(ui::AMBER),
+        _ => None,
+    }
+}
+
+/// A frame around the picture and a badge in its corner: "REC" with a blinking dot, or "Paused".
+fn paint_rec_overlay(ui: &Ui, rect: egui::Rect, state: RecState, color: Color32, time: f64) {
+    let painter = ui.painter();
+    painter.rect_stroke(rect.shrink(1.5), 0.0, egui::Stroke::new(3.0_f32, color), egui::StrokeKind::Inside);
+    let text = if state == RecState::Recording { "REC".to_string() } else { tr("Paused").to_uppercase() };
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), Color32::WHITE);
+    let pill = egui::Rect::from_min_size(rect.min + egui::vec2(16.0, 16.0), egui::vec2(galley.size().x + 38.0, 28.0));
+    painter.rect_filled(pill, 14.0, Color32::from_black_alpha(170));
+    // the dot blinks while recording (on for 0.8 s of every 1.2 s) and stays on when paused
+    let lit = state != RecState::Recording || time % 1.2 < 0.8;
+    if lit {
+        painter.circle_filled(pill.left_center() + egui::vec2(15.0, 0.0), 5.0, color);
+    }
+    painter.galley(pill.left_center() + egui::vec2(28.0, -galley.size().y / 2.0), galley, Color32::WHITE);
+}
+
 pub fn repaint_fn(ctx: &Context) -> Arc<dyn Fn() + Send + Sync> {
     let ctx = ctx.clone();
     Arc::new(move || ctx.request_repaint())
@@ -578,6 +633,13 @@ pub fn repaint_fn(ctx: &Context) -> Arc<dyn Fn() + Send + Sync> {
 
 #[cfg(feature = "screenshot")]
 impl CaptureView {
+    /// Dev only: the same, but paused.
+    pub fn demo_paused(&mut self) {
+        self.demo_recording();
+        self.state = RecState::Paused;
+        self.status = tr("Paused").to_string();
+    }
+
     /// Dev only: look as if a recording were in progress (a sparse 245 MB file, 1 min 23 s in).
     pub fn demo_recording(&mut self) {
         let path = temp_dir().join("recwind-demo-20261121-153000.mp4");
@@ -759,5 +821,39 @@ mod tests {
         h.run_steps(3);
         assert!(h.query_by_label("Waiting for video from the capture card…").is_some());
         assert!(h.query_by_label("Choose capture card…").is_none());
+    }
+
+    #[test]
+    fn the_recorder_state_has_its_colour() {
+        assert_eq!(rec_indicator(RecState::Recording), Some(RED));
+        assert_eq!(rec_indicator(RecState::Paused), Some(ui::AMBER));
+        assert_eq!(rec_indicator(RecState::Idle), None);
+        assert_eq!(rec_indicator(RecState::Finalizing), None);
+        assert_ne!(RED, ui::AMBER, "recording and paused must look different");
+    }
+
+    #[test]
+    fn the_size_sits_with_the_file_and_the_time_reads_as_elapsed_of_limit() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_step_dt(0.02).with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+            |ui, st: &mut (Option<CaptureView>, Settings)| {
+                let view = st.0.get_or_insert_with(|| CaptureView::new(ui.ctx(), None));
+                view.show(ui, &st.1);
+            },
+            (None, Settings { video: "x".into(), audio: "y".into(), ..Settings::default() }),
+        );
+        h.run_steps(5);
+        assert!(h.query_by_label("/").is_some(), "a slash between the elapsed time and the limit");
+        assert!(h.query_by_label("245 MB").is_none(), "no size before there is a recording");
+        {
+            let v = h.state_mut().0.as_mut().unwrap();
+            v.size_bytes = 257_212_416;
+            v.path_text = "/var/tmp/recwind-20261121-120000.mp4".into();
+        }
+        h.run_steps(5);
+        let size = h.get_by_label("245 MB");
+        // it is in the file row, below the clock row, not next to the clock
+        let clock = h.get_by_label("00:00:00");
+        assert!(size.rect().top() > clock.rect().bottom(), "size {:?} should be below the clock {:?}", size.rect(), clock.rect());
     }
 }
