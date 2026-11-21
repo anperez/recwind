@@ -38,8 +38,9 @@ fail=0
 check() { # <what> <file> <pattern>
   if grep -qE "$3" "$2"; then echo "ok:      $1"; else echo "MISSING: $1  (no match for '$3' in $2)" >&2; fail=1; fi
 }
-check "V4L2 capture input"    devices.txt  '^ *D.* v4l2'
-check "PulseAudio input"      devices.txt  '^ *D.* pulse'
+# the flags column is "D" (can read) plus "E" (can also write); the name may be a list: video4linux2,v4l2
+check "V4L2 capture input"    devices.txt  '^ *D[E ] +[^ ]*v4l2'
+check "PulseAudio input"      devices.txt  '^ *D[E ] +pulse( |$)'
 check "libx264 encoder"       encoders.txt ' libx264 '
 check "AAC encoder"           encoders.txt ' aac '
 [ $fail = 0 ] || { echo "ERROR: this ffmpeg build cannot be bundled" >&2; exit 1; }
