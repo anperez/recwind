@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Recwind
+GenericName=Analog video capture
+Comment=Capture analog video from a capture card and cut it into clips
+Comment[es]=Captura vídeo analógico desde una capturadora y córtalo en clips
+Exec=recwind %f
+Icon=app.recwind.Recwind
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=capture;vhs;tape;video;digitize;
+MimeType=video/mp4;video/x-matroska;video/quicktime;
+StartupWMClass=app.recwind.Recwind

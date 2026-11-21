@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Recwind</string>
+  <key>CFBundleDisplayName</key><string>Recwind</string>
+  <key>CFBundleIdentifier</key><string>app.recwind.Recwind</string>
+  <key>CFBundleExecutable</key><string>recwind</string>
+  <key>CFBundleIconFile</key><string>recwind</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <!-- without these two macOS silently denies access to the capture card and its audio -->
+  <key>NSCameraUsageDescription</key><string>Recwind captures video from your capture card.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Recwind captures the audio of your capture card.</string>
+</dict>
+</plist>

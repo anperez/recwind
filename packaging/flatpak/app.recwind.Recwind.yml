@@ -1,0 +1,75 @@
+# Flatpak manifest. Build it from the repository root:
+#   python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+#   flatpak-builder --user --install --force-clean build packaging/flatpak/app.recwind.Recwind.yml
+app-id: app.recwind.Recwind
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: recwind
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # V4L2 capture cards show up as /dev/video*
+  - --device=all
+  # audio input (the capture card) and output (the monitor)
+  - --socket=pulseaudio
+  # recordings go to ~/Videos/Recwind
+  - --filesystem=xdg-videos
+
+modules:
+  # H.264 encoder, which the capture and the export use
+  - name: x264
+    buildsystem: simple
+    build-commands:
+      - ./configure --prefix=/app --enable-shared --enable-pic --disable-cli
+      - make -j$FLATPAK_BUILDER_N_JOBS
+      - make install
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/x264.git
+        commit: b35605ace3ddf7c1a5d67a2eb553f034aef41d55
+
+  # ffmpeg with x264 and PulseAudio/PipeWire input: it does all the capturing and exporting
+  - name: ffmpeg
+    buildsystem: simple
+    build-commands:
+      - >-
+        ./configure --prefix=/app --enable-gpl --enable-libx264 --enable-libpulse
+        --enable-shared --disable-static --disable-doc --disable-ffplay --disable-debug
+        --disable-autodetect --enable-libv4l2 --enable-indev=v4l2 --enable-indev=pulse
+        --enable-protocol=tcp --enable-protocol=file --enable-protocol=pipe
+      - make -j$FLATPAK_BUILDER_N_JOBS
+      - make install
+    sources:
+      - type: archive
+        url: https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+        sha256: 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
+
+  - name: recwind
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/recwind/cargo
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo --offline build --release --verbose
+      - install -Dm755 target/release/recwind /app/bin/recwind
+      - install -Dm644 packaging/app.recwind.Recwind.desktop /app/share/applications/app.recwind.Recwind.desktop
+      - install -Dm644 packaging/app.recwind.Recwind.svg /app/share/icons/hicolor/scalable/apps/app.recwind.Recwind.svg
+      - install -Dm644 packaging/app.recwind.Recwind.metainfo.xml /app/share/metainfo/app.recwind.Recwind.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - dist
+          - .git
+          - python
+      # generated from Cargo.lock by flatpak-cargo-generator.py (see the top of this file)
+      - cargo-sources.json

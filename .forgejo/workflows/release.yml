@@ -1,0 +1,129 @@
+# Builds the packages and attaches them to a release. Push a tag like v0.1.0 to run it.
+#
+# Needs: a runner with the label `ubuntu-latest` for Linux. The Flatpak job also needs a runner that
+# allows privileged containers, and the macOS job a runner labelled `macos` (see the notes on each).
+# The Flatpak and macOS jobs are allowed to fail so the Linux packages are still published.
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+  API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the version in Cargo.toml
+        run: |
+          version="${TAG#v}"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [ "$version" != "$cargo_version" ]; then
+            echo "tag $TAG does not match Cargo.toml version $cargo_version" >&2; exit 1
+          fi
+      - name: Create the release
+        run: packaging/ci/create-release.sh
+
+  linux:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: packaging/ci/install-linux-deps.sh
+      - name: Rust
+        run: packaging/ci/install-rust.sh
+      - name: Test
+        run: . "$HOME/.cargo/env" && cargo test --release
+      - name: Build
+        run: . "$HOME/.cargo/env" && cargo build --release
+      - name: Static ffmpeg to bundle (GPL build with x264 and PulseAudio)
+        run: |
+          mkdir -p /tmp/ffmpeg && cd /tmp/ffmpeg
+          curl -fsSL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          tar -xf ff.tar.xz --strip-components=1
+          # the bundle only works if this build can capture: V4L2 and PulseAudio inputs, and x264
+          ./bin/ffmpeg -hide_banner -devices 2>&1 | grep -E 'v4l2' 
+          ./bin/ffmpeg -hide_banner -devices 2>&1 | grep -E 'pulse'
+          ./bin/ffmpeg -hide_banner -encoders 2>&1 | grep -E ' libx264 '
+      - name: Packages
+        run: |
+          version="${TAG#v}"
+          packaging/linux/build-tarball.sh "$version" target/release/recwind
+          packaging/linux/build-tarball.sh "$version" target/release/recwind /tmp/ffmpeg/bin
+      - name: Publish
+        run: packaging/ci/publish-asset.sh dist/*.tar.gz
+
+  # Needs a runner that can run privileged containers (flatpak-builder uses bubblewrap). If yours
+  # cannot, this job fails and is ignored; build the Flatpak by hand with the manifest instead.
+  flatpak:
+    needs: release
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    container:
+      image: catthehacker/ubuntu:act-24.04
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq flatpak flatpak-builder python3-pip curl
+          pip install --break-system-packages aiohttp tomlkit
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08
+      - name: Cargo sources (so the build needs no network)
+        run: |
+          curl -fsSL -o /tmp/flatpak-cargo-generator.py https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+          python3 /tmp/flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+      - name: Build
+        run: |
+          flatpak-builder --user --disable-rofiles-fuse --force-clean --repo=repo build packaging/flatpak/app.recwind.Recwind.yml
+          mkdir -p dist
+          flatpak build-bundle repo "dist/Recwind-${TAG#v}-x86_64.flatpak" app.recwind.Recwind
+      - name: Publish
+        run: packaging/ci/publish-asset.sh dist/*.flatpak
+
+  # Needs a macOS runner (the build uses Apple's tools: iconutil, hdiutil, codesign). Give it the
+  # label `macos`, or change `runs-on` below. Cross-compiling from Linux is not possible because the
+  # build links Apple's frameworks, which only come with the macOS SDK.
+  macos:
+    needs: release
+    runs-on: macos
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: packaging/ci/install-rust.sh aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build a universal binary (Apple Silicon + Intel)
+        run: |
+          . "$HOME/.cargo/env"
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/universal
+          lipo -create -output target/universal/recwind \
+            target/aarch64-apple-darwin/release/recwind target/x86_64-apple-darwin/release/recwind
+      - name: ffmpeg to bundle (optional)
+        # Set the repository variables FFMPEG_MACOS_ARM64_URL and FFMPEG_MACOS_X86_64_URL to zip files
+        # that contain static `ffmpeg` and `ffprobe` builds with libx264. Without them the app is
+        # built without ffmpeg and uses the one from Homebrew.
+        env:
+          ARM64_URL: ${{ vars.FFMPEG_MACOS_ARM64_URL }}
+          X86_64_URL: ${{ vars.FFMPEG_MACOS_X86_64_URL }}
+        run: |
+          if [ -z "$ARM64_URL" ] || [ -z "$X86_64_URL" ]; then echo "no ffmpeg to bundle"; exit 0; fi
+          mkdir -p ff/arm64 ff/x86_64 ff/universal
+          curl -fsSL -o ff/arm64.zip "$ARM64_URL" && unzip -oq ff/arm64.zip -d ff/arm64
+          curl -fsSL -o ff/x86_64.zip "$X86_64_URL" && unzip -oq ff/x86_64.zip -d ff/x86_64
+          for t in ffmpeg ffprobe; do
+            lipo -create -output "ff/universal/$t" "$(find ff/arm64 -name $t -type f | head -1)" "$(find ff/x86_64 -name $t -type f | head -1)"
+          done
+          echo "FFMPEG_DIR=$PWD/ff/universal" >> "$GITHUB_ENV"
+      - name: App and disk image
+        run: packaging/macos/build-app.sh "${TAG#v}" target/universal/recwind ${FFMPEG_DIR:-}
+      - name: Publish
+        run: packaging/ci/publish-asset.sh dist/*.dmg

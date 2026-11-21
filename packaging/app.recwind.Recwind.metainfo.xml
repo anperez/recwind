@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.recwind.Recwind</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <!-- TODO: set the project license once it is decided -->
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>Recwind</name>
+  <summary>Capture analog video and cut it into clips</summary>
+  <description>
+    <p>Recwind digitizes analog video, such as VHS tapes, through a USB capture card. You can watch and
+    hear the tape while it records, pause and resume, and then cut the recording into named clips
+    with a QuickTime-style timeline and export them.</p>
+    <ul>
+      <li>Live video and audio preview while recording</li>
+      <li>Record, pause and stop, with a single file as the result</li>
+      <li>Frame-exact cuts: trim, split, delete, rename and export clips</li>
+      <li>English and Spanish interface</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">app.recwind.Recwind.desktop</launchable>
+  <provides>
+    <binary>recwind</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-11-21"/>
+  </releases>
+</component>
