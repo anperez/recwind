@@ -101,4 +101,108 @@ mod tests {
         assert_eq!(resolve("es"), Lang::Es);
         assert_eq!(resolve("en"), Lang::En);
     }
+
+    // ---- every string passed to tr()/trf() in the sources must have a Spanish translation
+
+    /// All the sources that use translations.
+    const SOURCES: &[(&str, &str)] = &[
+        ("app.rs", include_str!("app.rs")),
+        ("capture.rs", include_str!("capture.rs")),
+        ("capture_view.rs", include_str!("capture_view.rs")),
+        ("devices.rs", include_str!("devices.rs")),
+        ("editor_view.rs", include_str!("editor_view.rs")),
+        ("export.rs", include_str!("export.rs")),
+        ("recorder.rs", include_str!("recorder.rs")),
+        ("timeline.rs", include_str!("timeline.rs")),
+    ];
+
+    /// Read a Rust string literal starting at `s[0] == '"'`; returns (unescaped text, bytes used).
+    fn read_literal(s: &str) -> Option<(String, usize)> {
+        let mut out = String::new();
+        let mut chars = s.char_indices().skip(1);
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => return Some((out, i + 1)),
+                '\\' => match chars.next()?.1 {
+                    'n' => out.push('\n'),
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '\'' => out.push('\''),
+                    other => panic!("unsupported escape \\{other} in a translated string"),
+                },
+                c => out.push(c),
+            }
+        }
+        None
+    }
+
+    /// The strings used with `tr(` and `trf(` in `src`. For `tr(` every literal inside the
+    /// parentheses counts (so `tr(if a { "x" } else { "y" })` yields both); for `trf(` only the first.
+    fn used_keys(src: &str) -> Vec<String> {
+        let mut keys = vec![];
+        for call in ["tr(", "trf("] {
+            let mut from = 0;
+            while let Some(at) = src[from..].find(call) {
+                let start = from + at;
+                from = start + call.len();
+                let prev = src[..start].chars().next_back();
+                if prev.map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false) {
+                    continue; // e.g. `str(` or `ctr(`
+                }
+                let body = &src[from..];
+                let mut depth = 1;
+                let mut i = 0;
+                while i < body.len() && depth > 0 {
+                    let c = body[i..].chars().next().unwrap();
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        '"' => {
+                            let (lit, used) = read_literal(&body[i..]).expect("unterminated literal");
+                            keys.push(lit);
+                            i += used;
+                            if call == "trf(" {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    i += c.len_utf8();
+                }
+            }
+        }
+        keys
+    }
+
+    fn placeholders(s: &str) -> Vec<String> {
+        let mut v: Vec<String> = s.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(n, _)| n.to_string())).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn every_string_in_the_code_has_a_spanish_translation() {
+        let mut missing = vec![];
+        let mut mismatched = vec![];
+        for (file, src) in SOURCES {
+            // skip the test code of each file
+            let code = src.split("#[cfg(test)]").next().unwrap();
+            for key in used_keys(code) {
+                match ES.binary_search_by_key(&key.as_str(), |(k, _)| *k) {
+                    Err(_) => missing.push(format!("{file}: {key:?}")),
+                    Ok(i) if placeholders(&key) != placeholders(ES[i].1) => mismatched.push(format!("{file}: {key:?}")),
+                    Ok(_) => {}
+                }
+            }
+        }
+        assert!(missing.is_empty(), "UNTRANSLATED:\n  {}", missing.join("\n  "));
+        assert!(mismatched.is_empty(), "DIFFERENT PLACEHOLDERS:\n  {}", mismatched.join("\n  "));
+    }
+
+    #[test]
+    fn the_literal_reader_handles_escapes() {
+        assert_eq!(read_literal(r#""a\nb\"c" tail"#), Some(("a\nb\"c".to_string(), 9)));
+        assert_eq!(used_keys(r#"x(tr("One"), trf("Two {n}", &[("n", 1)]), tr(if a { "Three" } else { "Four" }))"#), ["One", "Three", "Four", "Two {n}"]);
+    }
 }

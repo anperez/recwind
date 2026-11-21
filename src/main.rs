@@ -1,14 +1,38 @@
+mod app;
+mod audio;
+mod capture;
+mod capture_view;
+#[cfg(feature = "screenshot")]
+mod devtools;
 mod devices;
+mod dialogs;
 mod editlist;
+mod editor_view;
 mod export;
 mod ffmpeg;
 mod i18n;
 mod i18n_es;
+mod icons;
+mod player;
 mod recorder;
 mod settings;
 #[cfg(test)]
 mod testutil;
+mod timeline;
 
-fn main() {
-    println!("recwind (migration in progress)");
+use eframe::egui;
+use std::path::PathBuf;
+
+fn main() -> eframe::Result {
+    // `recwind file.mp4` opens the editor on that file straight away
+    let open: Option<PathBuf> = std::env::args().skip(1).find(|a| !a.starts_with('-')).map(PathBuf::from);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Recwind")
+            .with_app_id("recwind")
+            .with_inner_size([960.0, 720.0])
+            .with_min_inner_size([640.0, 480.0]),
+        ..Default::default()
+    };
+    eframe::run_native("Recwind", options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, open.clone())))))
 }

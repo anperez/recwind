@@ -1,0 +1,575 @@
+//! The editor screen: playback, timeline, cutting and exporting.
+
+use crate::audio::AudioOut;
+use crate::capture_view::repaint_fn;
+use crate::dialogs::{self, Pick};
+use crate::editlist::EditList;
+use crate::export::{self, ExportHandle, Job};
+use crate::ffmpeg::{probe, MediaInfo};
+use crate::i18n::{tr, trf};
+use crate::icons::{icon_button, icon_image};
+use crate::player::{Player, Thumbs};
+use crate::timeline::{self, clip_label, fmt_time, TimelineState, N_THUMBS};
+use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, TextureHandle, TextureOptions, Ui};
+use std::path::{Path, PathBuf};
+
+const FRAME: f64 = 0.04; // one frame at 25 fps
+
+// ------------------------------------------------------------------------------------ export dialog
+
+struct Row {
+    checked: bool,
+    name: String,
+    duration: f64,
+}
+
+pub struct ExportDialog {
+    rows: Vec<Row>,
+    separate: bool,
+    file: String,
+    dir: String,
+    stem: String,
+    pick: Option<Pick>,
+}
+
+impl ExportDialog {
+    fn new(src: &Path, edit: &EditList) -> Self {
+        let dir = src.parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let file = Path::new(&dir).join(format!("{stem}-{}.mp4", tr("edited"))).display().to_string();
+        ExportDialog {
+            rows: edit.clips.iter().enumerate().map(|(i, c)| Row { checked: true, name: clip_label(edit, i), duration: c.len() }).collect(),
+            separate: false,
+            file,
+            dir,
+            stem,
+            pick: None,
+        }
+    }
+
+    fn is_separate(&self) -> bool {
+        self.separate && self.rows.len() > 1
+    }
+
+    /// (clip index, name as typed) of the checked clips.
+    fn selected(&self) -> Vec<(usize, String)> {
+        self.rows.iter().enumerate().filter(|(_, r)| r.checked).map(|(i, r)| (i, r.name.trim().to_string())).collect()
+    }
+
+    /// The name to store on the clip: empty if it was left as the default.
+    fn stored_name(i: usize, text: &str) -> String {
+        if text.is_empty() || text == trf("Clip {n}", &[("n", (i + 1).to_string())]) {
+            String::new()
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn outputs(&self) -> Vec<PathBuf> {
+        let items: Vec<(usize, String)> = self.selected().into_iter().map(|(i, t)| (i, Self::stored_name(i, &t))).collect();
+        export::unique_outputs(Path::new(self.dir.trim()), &self.stem, &items)
+    }
+}
+
+enum DialogResult {
+    Open,
+    Cancel,
+    Ok,
+}
+
+fn export_dialog_ui(ctx: &Context, d: &mut ExportDialog) -> DialogResult {
+    let mut result = DialogResult::Open;
+    egui::Modal::new(egui::Id::new("export-dialog")).show(ctx, |ui| {
+        ui.set_width(560.0);
+        ui.heading(tr("Export"));
+        ui.label(tr("Choose the clips to export. Double-click a name to rename it."));
+        ui.add_space(4.0);
+        egui::Grid::new("export-rows").num_columns(3).striped(true).show(ui, |ui| {
+            for row in d.rows.iter_mut() {
+                ui.checkbox(&mut row.checked, "");
+                ui.add_sized([380.0, 22.0], egui::TextEdit::singleline(&mut row.name));
+                ui.label(RichText::new(fmt_time(row.duration, true)).monospace());
+                ui.end_row();
+            }
+        });
+        ui.add_space(6.0);
+        let many = d.rows.len() > 1;
+        ui.radio_value(&mut d.separate, false, tr(if many { "Join the selected clips into one video" } else { "Export the clip" }));
+        if many {
+            ui.radio_value(&mut d.separate, true, tr("One file per clip, named after the clip"));
+        }
+        ui.add_space(4.0);
+        let separate = d.is_separate();
+        ui.horizontal(|ui| {
+            ui.label(tr(if separate { "Folder:" } else { "File:" }));
+            let width = ui.available_width() - 40.0;
+            let text = if separate { &mut d.dir } else { &mut d.file };
+            ui.add(egui::TextEdit::singleline(text).desired_width(width));
+            if icon_button(ui, "folder", 20.0, None, d.pick.is_none(), tr(if separate { "Choose folder" } else { "Export as" })).clicked() {
+                let repaint = repaint_fn(ui.ctx());
+                d.pick = Some(if separate {
+                    dialogs::pick_folder(Some(PathBuf::from(&d.dir)), repaint)
+                } else {
+                    let p = PathBuf::from(&d.file);
+                    dialogs::save_file(p.parent().map(Path::to_path_buf), p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), ("MP4", &["mp4"]), repaint)
+                });
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new(tr("Cuts are exact: the clips are re-encoded with the same quality as the capture (CRF 16).")).weak());
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!d.selected().is_empty(), egui::Button::new(tr("OK"))).clicked() {
+                result = DialogResult::Ok;
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                result = DialogResult::Cancel;
+            }
+        });
+    });
+    // result of the browse button
+    if let Some(rx) = &d.pick {
+        if let Ok(res) = rx.try_recv() {
+            d.pick = None;
+            if let Some(mut p) = res {
+                if d.is_separate() {
+                    d.dir = p.display().to_string();
+                } else {
+                    if p.extension().map(|e| !e.eq_ignore_ascii_case("mp4")).unwrap_or(true) {
+                        p.set_extension("mp4");
+                    }
+                    d.file = p.display().to_string();
+                }
+            }
+        }
+    }
+    result
+}
+
+enum Export {
+    None,
+    Dialog(ExportDialog),
+    Confirm { jobs: Vec<Job>, existing: Vec<PathBuf> },
+    Running(ExportHandle),
+    Failed(String),
+}
+
+// ------------------------------------------------------------------------------------------ editor
+
+pub struct EditorView {
+    pub path: PathBuf,
+    pub edit: EditList,
+    player: Player,
+    tl: TimelineState,
+    thumbs: Thumbs,
+    texture: Option<TextureHandle>,
+    pub status: String,
+    export: Export,
+}
+
+impl EditorView {
+    pub fn open(path: PathBuf, ctx: &Context, audio: Option<&AudioOut>) -> Result<Self, String> {
+        let info: MediaInfo = probe(&path)?;
+        let repaint = repaint_fn(ctx);
+        let player = Player::new(path.clone(), info.clone(), audio.map(|a| (a.shared.clone(), a.rate)), repaint.clone()).map_err(|e| e.to_string())?;
+        let thumbs = Thumbs::start(path.clone(), &info, N_THUMBS, repaint);
+        let mut v = EditorView {
+            edit: EditList::new(info.duration),
+            tl: TimelineState::new(info.duration),
+            texture: None,
+            status: tr("Click the timeline to move · drag the yellow edges to trim · double-click a clip to rename it · mouse wheel to zoom").to_string(),
+            export: Export::None,
+            path,
+            player,
+            thumbs,
+        };
+        v.player.seek(0.0); // shows the first frame
+        Ok(v)
+    }
+
+    pub fn is_busy(&self) -> bool {
+        matches!(self.export, Export::Running(_))
+    }
+
+    pub fn shutdown(&mut self) {
+        self.player.pause();
+    }
+
+    fn pos(&self) -> f64 {
+        self.player.position()
+    }
+
+    // ---------------------------------------------------------------- operations
+    fn seek(&mut self, t: f64) {
+        self.player.seek(t.clamp(0.0, self.edit.duration));
+    }
+
+    fn step(&mut self, dt: f64) {
+        self.seek(self.pos() + dt);
+    }
+
+    fn toggle_play(&mut self) {
+        if self.player.is_playing() {
+            self.player.pause();
+            return;
+        }
+        let t = self.pos();
+        let last_end = self.edit.clips.last().map(|c| c.end).unwrap_or(0.0);
+        if self.edit.clip_index_at(t).is_none() || t >= last_end - 0.05 {
+            let to = self.edit.next_start_after(t).unwrap_or_else(|| self.edit.clips[0].start);
+            self.player.play(to);
+        } else {
+            self.player.play(t);
+        }
+    }
+
+    fn split(&mut self) {
+        let t = self.pos();
+        if self.edit.split(t) {
+            self.tl.selected = self.edit.clip_index_at(t).unwrap_or(0);
+        }
+    }
+
+    fn delete_clip(&mut self) {
+        if self.edit.delete(self.tl.selected) {
+            self.tl.clamp_selection(&self.edit);
+            let t = self.pos();
+            if self.edit.clip_index_at(t).is_none() {
+                let to = self.edit.next_start_after(t).unwrap_or_else(|| self.edit.clips.last().map(|c| c.end).unwrap_or(0.0));
+                self.seek(to);
+            }
+        }
+    }
+
+    fn keep_only(&mut self) {
+        if self.edit.keep_only(self.tl.selected) {
+            self.tl.selected = 0;
+            let s = self.edit.clips[0].start;
+            self.seek(s);
+        }
+    }
+
+    fn mark_in(&mut self) {
+        let t = self.pos();
+        self.edit.begin_edit();
+        self.edit.set_start(self.tl.selected, t);
+        self.edit.end_edit();
+    }
+
+    fn mark_out(&mut self) {
+        let t = self.pos();
+        self.edit.begin_edit();
+        self.edit.set_end(self.tl.selected, t);
+        self.edit.end_edit();
+    }
+
+    fn undo(&mut self) {
+        if self.edit.undo() {
+            self.tl.clamp_selection(&self.edit);
+        }
+    }
+
+    fn redo(&mut self) {
+        if self.edit.redo() {
+            self.tl.clamp_selection(&self.edit);
+        }
+    }
+
+    // ---------------------------------------------------------------- per frame
+    pub fn tick(&mut self, ctx: &Context) {
+        self.player.update();
+        if let Some(f) = self.player.take_frame() {
+            let img = egui::ColorImage::from_rgb([f.width, f.height], &f.rgb);
+            match self.texture.as_mut() {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => self.texture = Some(ctx.load_texture("editor-frame", img, TextureOptions::LINEAR)),
+            }
+        }
+        while let Ok((i, w, h, rgb)) = self.thumbs.rx.try_recv() {
+            let img = egui::ColorImage::from_rgb([w, h], &rgb);
+            if let Some(slot) = self.tl.thumbs.get_mut(i) {
+                *slot = Some(ctx.load_texture(format!("thumb-{i}"), img, TextureOptions::LINEAR));
+            }
+        }
+        // playback skips the parts that were deleted
+        if self.player.is_playing() {
+            ctx.request_repaint();
+            let t = self.pos();
+            if self.edit.clip_index_at(t).is_none() {
+                match self.edit.next_start_after(t) {
+                    Some(n) => self.player.seek(n),
+                    None => {
+                        self.player.pause();
+                        let e = self.edit.clips.last().map(|c| c.end).unwrap_or(0.0);
+                        self.player.seek(e);
+                    }
+                }
+            }
+            self.tl.follow(self.pos(), self.edit.duration);
+        }
+        if let Some(e) = self.player.error.take() {
+            self.status = trf("Player: {msg}", &[("msg", e)]);
+        }
+    }
+
+    fn handle_keys(&mut self, ctx: &Context) {
+        if ctx.egui_wants_keyboard_input() || !matches!(self.export, Export::None) {
+            return;
+        }
+        let none = Modifiers::NONE;
+        let mut pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::CTRL, Key::Y) {
+            self.redo();
+        }
+        if pressed(Modifiers::CTRL, Key::Z) {
+            self.undo();
+        }
+        if pressed(Modifiers::CTRL, Key::E) {
+            self.open_export();
+        }
+        if pressed(none, Key::Space) {
+            self.toggle_play();
+        }
+        if pressed(none, Key::S) {
+            self.split();
+        }
+        if pressed(none, Key::Delete) || pressed(none, Key::Backspace) {
+            self.delete_clip();
+        }
+        if pressed(none, Key::I) {
+            self.mark_in();
+        }
+        if pressed(none, Key::O) {
+            self.mark_out();
+        }
+        if pressed(none, Key::F2) {
+            self.tl.start_rename(self.tl.selected, &self.edit);
+        }
+        if pressed(none, Key::ArrowLeft) {
+            self.step(-FRAME);
+        }
+        if pressed(none, Key::ArrowRight) {
+            self.step(FRAME);
+        }
+        if pressed(Modifiers::SHIFT, Key::ArrowLeft) {
+            self.step(-5.0);
+        }
+        if pressed(Modifiers::SHIFT, Key::ArrowRight) {
+            self.step(5.0);
+        }
+        if pressed(none, Key::Home) {
+            self.seek(0.0);
+        }
+        if pressed(none, Key::End) {
+            self.seek(self.edit.duration);
+        }
+    }
+
+    // ---------------------------------------------------------------- drawing
+    pub fn show(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.tick(&ctx);
+        self.handle_keys(&ctx);
+
+        egui::Panel::bottom("editor-controls").show_inside(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let playing = self.player.is_playing();
+                let multi = self.edit.clips.len() > 1;
+                if icon_button(ui, if playing { "pause" } else { "play" }, 26.0, None, true, &format!("{} (Space)", tr("Play / pause"))).clicked() {
+                    self.toggle_play();
+                }
+                if icon_button(ui, "scissors", 22.0, None, true, &format!("{} (S)", tr("Split the clip at the current position"))).clicked() {
+                    self.split();
+                }
+                if icon_button(ui, "trash", 22.0, None, multi, &format!("{} (Delete)", tr("Delete the selected clip"))).clicked() {
+                    self.delete_clip();
+                }
+                if icon_button(ui, "crop", 22.0, None, multi, tr("Keep only the selected clip")).clicked() {
+                    self.keep_only();
+                }
+                if icon_button(ui, "pencil", 22.0, None, true, &format!("{} (F2)", tr("Rename the selected clip (or double-click it)"))).clicked() {
+                    self.tl.start_rename(self.tl.selected, &self.edit);
+                }
+                if icon_button(ui, "mark-in", 22.0, None, true, &format!("{} (I)", tr("Selected clip starts at the current position"))).clicked() {
+                    self.mark_in();
+                }
+                if icon_button(ui, "mark-out", 22.0, None, true, &format!("{} (O)", tr("Selected clip ends at the current position"))).clicked() {
+                    self.mark_out();
+                }
+                if icon_button(ui, "undo", 22.0, None, self.edit.can_undo(), &format!("{} (Ctrl+Z)", tr("Undo"))).clicked() {
+                    self.undo();
+                }
+                if icon_button(ui, "redo", 22.0, None, self.edit.can_redo(), &format!("{} (Ctrl+Shift+Z)", tr("Redo"))).clicked() {
+                    self.redo();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let t = format!("{} / {}", fmt_time(self.pos(), true), fmt_time(self.edit.duration, false));
+                    ui.label(RichText::new(t).monospace().size(15.0).strong());
+                });
+            });
+            let pos = self.pos();
+            let out = timeline::show(ui, &mut self.tl, &mut self.edit, pos, ui.visuals().text_color());
+            if let Some(t) = out.seek {
+                self.seek(t);
+            }
+            if let Some((i, name)) = out.renamed {
+                self.edit.rename(i, &name);
+            }
+            if let Some(v0) = timeline::scrollbar(ui, &self.tl, self.edit.duration) {
+                let d = self.edit.duration;
+                self.tl.set_view(v0, None, d);
+            }
+            ui.horizontal(|ui| {
+                let n = self.edit.clips.len();
+                let mut text = if n == 1 { trf("{n} clip", &[("n", n.to_string())]) } else { trf("{n} clips", &[("n", n.to_string())]) };
+                text += " · ";
+                text += &trf("result: {total}", &[("total", fmt_time(self.edit.total(), true))]);
+                if self.edit.total() < self.edit.duration - 0.01 {
+                    text += &trf(" (of {dur})", &[("dur", fmt_time(self.edit.duration, false))]);
+                }
+                ui.label(text);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let c = ui.visuals().text_color();
+                    let resp = ui.add(egui::Button::image_and_text(icon_image("export", c).fit_to_exact_size(egui::vec2(18.0, 18.0)), tr("Export…")));
+                    if resp.on_hover_text("Ctrl+E").clicked() {
+                        self.open_export();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        });
+
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+            if let Some(tex) = &self.texture {
+                let img = tex.size_vec2();
+                let scale = (rect.width() / img.x).min(rect.height() / img.y);
+                let dest = egui::Rect::from_center_size(rect.center(), img * scale);
+                ui.painter().image(tex.id(), dest, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            }
+        });
+
+        self.export_ui(&ctx);
+    }
+
+    // ---------------------------------------------------------------- exporting
+    pub(crate) fn open_export(&mut self) {
+        if matches!(self.export, Export::None) {
+            self.player.pause();
+            self.export = Export::Dialog(ExportDialog::new(&self.path, &self.edit));
+        }
+    }
+
+    fn export_ui(&mut self, ctx: &Context) {
+        match std::mem::replace(&mut self.export, Export::None) {
+            Export::None => {}
+            Export::Dialog(mut d) => match export_dialog_ui(ctx, &mut d) {
+                DialogResult::Open => self.export = Export::Dialog(d),
+                DialogResult::Cancel => {}
+                DialogResult::Ok => self.start_export(d, ctx),
+            },
+            Export::Confirm { jobs, existing } => {
+                let mut answer = None;
+                egui::Modal::new(egui::Id::new("export-overwrite")).show(ctx, |ui| {
+                    ui.heading(tr("Overwrite"));
+                    let files = existing.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
+                    ui.label(trf("Already exists:\n{files}\nOverwrite?", &[("files", files)]));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Yes")).clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button(tr("No")).clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+                match answer {
+                    Some(true) => self.export = Export::Running(export::start(jobs, repaint_fn(ctx))),
+                    Some(false) => {}
+                    None => self.export = Export::Confirm { jobs, existing },
+                }
+            }
+            Export::Running(h) => {
+                if let Some(res) = h.result() {
+                    match res {
+                        Ok(msg) => self.status = msg,
+                        Err(e) => {
+                            self.status = e.clone();
+                            self.export = Export::Failed(e);
+                        }
+                    }
+                } else {
+                    egui::Modal::new(egui::Id::new("export-progress")).show(ctx, |ui| {
+                        ui.set_width(360.0);
+                        ui.heading(tr("Exporting…"));
+                        ui.add(egui::ProgressBar::new(h.progress()).show_percentage());
+                        ui.add_space(8.0);
+                        if ui.button(tr("Cancel")).clicked() {
+                            h.cancel();
+                        }
+                    });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    self.export = Export::Running(h);
+                }
+            }
+            Export::Failed(msg) => {
+                let mut close = false;
+                egui::Modal::new(egui::Id::new("export-failed")).show(ctx, |ui| {
+                    ui.heading(tr("Export"));
+                    ui.label(&msg);
+                    ui.add_space(8.0);
+                    close = ui.button(tr("OK")).clicked();
+                });
+                if !close {
+                    self.export = Export::Failed(msg);
+                }
+            }
+        }
+    }
+
+    fn start_export(&mut self, d: ExportDialog, ctx: &Context) {
+        // names typed in the dialog stay on the clips
+        for (i, row) in d.rows.iter().enumerate() {
+            self.edit.rename(i, &ExportDialog::stored_name(i, row.name.trim()));
+        }
+        let chosen = d.selected();
+        let clips: Vec<(f64, f64)> = chosen.iter().map(|(i, _)| (self.edit.clips[*i].start, self.edit.clips[*i].end)).collect();
+        let jobs: Vec<Job> = if d.is_separate() {
+            let _ = std::fs::create_dir_all(d.dir.trim());
+            d.outputs().iter().zip(&clips).map(|(o, (s, e))| export::clip_job(&self.path, *s, *e, o)).collect()
+        } else {
+            let out = PathBuf::from(d.file.trim());
+            if clips.len() == 1 {
+                vec![export::clip_job(&self.path, clips[0].0, clips[0].1, &out)]
+            } else {
+                vec![export::joined_job(&self.path, &clips, &out)]
+            }
+        };
+        if jobs.iter().any(|j| j.out == self.path) {
+            self.export = Export::Failed(tr("The destination cannot be the original file.").to_string());
+            return;
+        }
+        let existing: Vec<PathBuf> = jobs.iter().filter(|j| j.out.exists()).map(|j| j.out.clone()).collect();
+        self.export = if existing.is_empty() {
+            Export::Running(export::start(jobs, repaint_fn(ctx)))
+        } else {
+            Export::Confirm { jobs, existing }
+        };
+    }
+}
+
+#[cfg(feature = "screenshot")]
+impl EditorView {
+    /// Dev only: a small editing session for screenshots.
+    pub fn demo_setup(&mut self) {
+        let d = self.edit.duration;
+        self.edit.split(d * 0.33);
+        self.edit.split(d * 0.66);
+        self.edit.rename(0, "Wedding");
+        self.tl.selected = 1;
+        self.player.seek(d * 0.45);
+    }
+}

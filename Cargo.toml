@@ -12,6 +12,13 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 cpal = "0.16"
 sys-locale = "0.3"
 dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+open = "5"
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[features]
+# Dev only: `RECWIND_SCREENSHOT=out.png recwind` saves a screenshot of the window and exits.
+screenshot = ["dep:image"]
 
 [profile.release]
 opt-level = 3
