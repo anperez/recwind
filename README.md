@@ -290,7 +290,21 @@ attaches them to a release on Forgejo. The tag must match the version in `Cargo.
 - A token with permission to create releases can be stored as the secret `RELEASE_TOKEN`; otherwise the
   job token is used.
 
-The bundled ffmpeg is a GPL build (x264). Keep that in mind if you redistribute the bundled packages.
+The bundled ffmpeg is a GPL build (x264). Every bundled package carries its license texts and a note
+(`SOURCE.txt`, made by `packaging/ci/ffmpeg-notice.sh`) saying which build it is and where its source code is.
+
+## License
+
+Recwind is free software, licensed under the **GNU General Public License, version 3 or (at your option)
+any later version** (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
+
+- All the Rust dependencies use permissive licenses (MIT, Apache-2.0, BSD, Zlib, ISC, Unicode) or the
+  file-level MPL-2.0, which are compatible with the GPL v3.
+- ffmpeg runs as a separate program and is not linked into Recwind. The bundled builds are GPL
+  (`--enable-gpl --enable-libx264`) and keep their own license; their source code is available as described
+  in `SOURCE.txt` next to them. The Flatpak builds ffmpeg from source.
+- If you redistribute a bundled package, you take on the same duty: pass on the license texts and the
+  pointer to the source code (they are already inside the package).
 
 ## Known limitations
 

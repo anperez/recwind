@@ -2,8 +2,7 @@
 <component type="desktop-application">
   <id>app.recwind.Recwind</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <!-- TODO: set the project license once it is decided -->
-  <project_license>LicenseRef-proprietary</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <name>Recwind</name>
   <summary>Capture analog video and cut it into clips</summary>
   <description>

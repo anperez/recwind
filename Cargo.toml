@@ -3,6 +3,7 @@ name = "recwind"
 version = "1.0.1"
 edition = "2021"
 description = "Simple analog video capture with a built-in cut editor"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 eframe = { version = "0.34", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }

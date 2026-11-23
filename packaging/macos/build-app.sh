@@ -22,7 +22,9 @@ iconutil -c icns "$iconset" -o "$app/Contents/Resources/recwind.icns"
 # bundled ffmpeg, if given (found at ../Resources by the app); otherwise Homebrew's is used
 if [ -n "$ffdir" ]; then
   install -m755 "$ffdir/ffmpeg" "$ffdir/ffprobe" "$app/Contents/Resources/"
+  "$root/packaging/ci/ffmpeg-notice.sh" "$ffdir/ffmpeg" > "$app/Contents/Resources/FFMPEG-SOURCE.txt"
 fi
+install -m644 "$root/LICENSE" "$app/Contents/Resources/LICENSE"
 
 # ad-hoc signature: required for the binary to run on Apple Silicon. It is NOT a Developer ID
 # signature, so Gatekeeper still asks the user to confirm on first launch (right-click > Open).
@@ -31,6 +33,7 @@ codesign --force --deep --sign - "$app"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 cat > "$stage/README.txt" <<EOF
+Recwind is free software under the GNU GPL v3 or later (see LICENSE inside the app).
 Drag Recwind to Applications. The first time, right-click it and choose Open
 (the app is not signed with an Apple Developer ID).
 ${ffdir:-This build does not include ffmpeg: install it with  brew install ffmpeg}
