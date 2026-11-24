@@ -1379,7 +1379,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.54.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "recwind"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "chrono",
  "cpal",
@@ -2842,6 +2842,7 @@ dependencies = [
  "open",
  "rfd",
  "sys-locale",
+ "windows 0.62.2",
 ]
 
 [[package]]

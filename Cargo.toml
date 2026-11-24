@@ -1,6 +1,6 @@
 [package]
 name = "recwind"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 description = "Simple analog video capture with a built-in cut editor"
 license = "GPL-3.0-or-later"
@@ -20,6 +20,7 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 # Windows renders with wgpu (Direct3D 12, with the software WARP adapter as a fallback) instead.
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.34", default-features = false, features = ["wgpu"] }
+windows = { version = "0.62", default-features = false }
 
 [features]
 # Dev only: `RECWIND_SCREENSHOT=out.png recwind` saves a screenshot of the window and exits.
