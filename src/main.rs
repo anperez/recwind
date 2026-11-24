@@ -38,6 +38,8 @@ fn main() -> eframe::Result {
             .with_app_id("app.recwind.Recwind")
             .with_inner_size([960.0, 720.0])
             .with_min_inner_size([640.0, 480.0]),
+        #[cfg(windows)]
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     eframe::run_native("Recwind", options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, open.clone())))))

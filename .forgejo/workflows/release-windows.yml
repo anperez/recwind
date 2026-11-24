@@ -9,6 +9,9 @@ on:
       tag:
         description: "Existing release tag to attach the zips to (e.g. v1.0.2)"
         required: true
+      ref:
+        description: "Optional branch or commit to build instead of the tag (to try a fix before releasing)"
+        required: false
 
 env:
   TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
@@ -23,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.ref || inputs.tag }}
       - name: System packages
         run: |
           SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
