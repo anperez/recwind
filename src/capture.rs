@@ -182,7 +182,7 @@ impl Capture {
         self.stop();
         let ffmpeg = self.ffmpeg.clone().ok_or_else(|| tr("ffmpeg was not found in PATH").to_string())?;
         let args = build_args(inputs, out, max_s, enc, tags, self.port);
-        let mut cmd = Command::new(ffmpeg);
+        let mut cmd = crate::ffmpeg::command(ffmpeg);
         cmd.args(args);
         self.proc = Some(spawn_logged(cmd).map_err(|e| e.to_string())?);
         Ok(())
@@ -214,7 +214,7 @@ impl Capture {
         self.stop_monitor();
         let Some(ffmpeg) = self.ffmpeg.clone() else { return };
         let rate = self.audio_rate.to_string();
-        let child = Command::new(ffmpeg)
+        let child = crate::ffmpeg::command(ffmpeg)
             .args(["-hide_banner", "-nostats", "-loglevel", "error"])
             .args(audio_input_args(cfg))
             .args(["-f", "s16le", "-ar", &rate, "-ac", "2", "-"])
@@ -558,7 +558,7 @@ mod tests {
         )
         .unwrap();
         let (_, _, d) = record_with(&enc, "q-custom");
-        let probe = std::process::Command::new(crate::ffmpeg::find_ffprobe().unwrap())
+        let probe = crate::ffmpeg::command(crate::ffmpeg::find_ffprobe().unwrap())
             .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name,bit_rate", "-of", "csv=p=0"])
             .arg(d.join("r.mp4"))
             .output()

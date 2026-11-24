@@ -7,7 +7,7 @@ use crate::meta::Tags;
 use crate::quality::Encoding;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -158,7 +158,7 @@ fn run_jobs(
     let total: f64 = jobs.iter().map(|j| j.seconds).sum::<f64>().max(0.001);
     let mut done = 0.0;
     for job in jobs {
-        let mut child = Command::new(&ffmpeg)
+        let mut child = crate::ffmpeg::command(&ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-stats_period", "0.1", "-progress", "pipe:1"])
             .args(&job.args)
             .stdin(Stdio::null())
@@ -400,7 +400,7 @@ mod tests {
         synth(&plain, 6);
         // a source that already has a title and a date, like a recording made with a name
         let src = d.join("src.mp4");
-        let st = Command::new(find_ffmpeg().unwrap())
+        let st = crate::ffmpeg::command(find_ffmpeg().unwrap())
             .args(["-v", "error", "-y", "-i"])
             .arg(&plain)
             .args(["-c", "copy", "-metadata", "title=Source title", "-metadata", "date=2020-01-02T03:04:05+00:00"])

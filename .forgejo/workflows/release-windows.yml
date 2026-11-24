@@ -1,0 +1,45 @@
+# Builds the Windows zips and attaches them to an existing release. Run by hand (Actions > release-windows > Run
+# workflow, giving the tag, e.g. v1.0.2). The program is cross-compiled on Linux (target x86_64-pc-windows-gnu,
+# with mingw-w64), so no Windows runner is needed. It is experimental: the Windows capture path (DirectShow) has
+# not been tested on a real machine yet, and the tests are not run (they need ffmpeg for Linux).
+name: release-windows
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach the zips to (e.g. v1.0.2)"
+        required: true
+
+env:
+  TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+  API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    container:
+      image: docker.gitea.com/runner-images:ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - name: System packages
+        run: |
+          SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+          $SUDO apt-get update -qq
+          $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            gcc-mingw-w64-x86-64 build-essential curl ca-certificates unzip zip python3 git
+      - name: Rust
+        run: packaging/ci/install-rust.sh x86_64-pc-windows-gnu
+      - name: Build
+        run: . "$HOME/.cargo/env" && cargo build --release --target x86_64-pc-windows-gnu
+      - name: ffmpeg to bundle (GPL build with DirectShow and x264)
+        run: packaging/ci/fetch-ffmpeg-windows.sh /tmp/ffmpeg
+      - name: Zips
+        run: |
+          exe=target/x86_64-pc-windows-gnu/release/recwind.exe
+          packaging/windows/build-zip.sh "${TAG#v}" "$exe"
+          packaging/windows/build-zip.sh "${TAG#v}" "$exe" /tmp/ffmpeg/bin
+      - name: Publish
+        run: packaging/ci/publish-asset.sh dist/*.zip

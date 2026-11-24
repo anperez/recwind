@@ -6,7 +6,7 @@
 use crate::ffmpeg::find_ffmpeg;
 use crate::i18n::tr;
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 
 /// A device: the label shown to the user and the value ffmpeg needs.
@@ -113,7 +113,7 @@ fn default_framerate(standard: &str) -> &'static str {
 /// Ask ffmpeg for a frame rate no device has: it refuses and prints the modes the device does have.
 fn probe_avfoundation_rates(device: &str) -> Vec<String> {
     let Some(ff) = find_ffmpeg() else { return vec![] };
-    let Ok(out) = Command::new(ff)
+    let Ok(out) = crate::ffmpeg::command(ff)
         .args(["-hide_banner", "-f", "avfoundation", "-framerate", "1", "-i"])
         .arg(format!("{device}:none"))
         .args(["-t", "0.1", "-f", "null", "-"])
@@ -215,14 +215,14 @@ fn linux_video_devices() -> Vec<Device> {
 fn linux_audio_devices() -> Vec<Device> {
     // ffmpeg can list the sources itself, so this also works where `pactl` is not available (Flatpak)
     if let Some(ff) = find_ffmpeg() {
-        if let Ok(o) = Command::new(ff).args(["-hide_banner", "-sources", "pulse"]).stdin(Stdio::null()).output() {
+        if let Ok(o) = crate::ffmpeg::command(ff).args(["-hide_banner", "-sources", "pulse"]).stdin(Stdio::null()).output() {
             let devices = parse_ffmpeg_sources(&String::from_utf8_lossy(&o.stdout));
             if !devices.is_empty() {
                 return devices;
             }
         }
     }
-    match Command::new("pactl").args(["list", "sources"]).stdin(Stdio::null()).output() {
+    match crate::ffmpeg::command("pactl").args(["list", "sources"]).stdin(Stdio::null()).output() {
         Ok(o) if o.status.success() => parse_pactl_sources(&String::from_utf8_lossy(&o.stdout)),
         _ => vec![],
     }
@@ -284,7 +284,7 @@ fn list_with_ffmpeg() -> (Vec<Device>, Vec<Device>) {
     } else {
         &["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]
     };
-    let Ok(out) = Command::new(ff).args(args).stdin(Stdio::null()).output() else { return (vec![], vec![]) };
+    let Ok(out) = crate::ffmpeg::command(ff).args(args).stdin(Stdio::null()).output() else { return (vec![], vec![]) };
     // ffmpeg prints the list on stderr and exits with an error: that is expected
     let text = String::from_utf8_lossy(&out.stderr);
     if cfg!(target_os = "macos") {

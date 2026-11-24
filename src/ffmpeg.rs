@@ -6,6 +6,20 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// A command for one of the helper programs (ffmpeg, ffprobe...). On Windows the window of a
+/// console program would flash on screen every time one is started from a GUI app; this prevents it.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 fn exe_name(base: &str) -> String {
     if cfg!(windows) {
         format!("{base}.exe")
@@ -132,7 +146,7 @@ pub fn parse_probe(text: &str) -> Result<MediaInfo, String> {
 
 pub fn probe(path: &Path) -> Result<MediaInfo, String> {
     let ffprobe = find_ffprobe().ok_or("ffprobe not found")?;
-    let out = Command::new(ffprobe)
+    let out = command(ffprobe)
         .args(["-v", "error", "-show_entries"])
         .arg("stream=codec_type,width,height,sample_aspect_ratio,display_aspect_ratio:format=duration")
         .args(["-of", "default=noprint_wrappers=1"])
@@ -148,7 +162,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo, String> {
 
 /// One tag of the container (`title`, `date`...), if the file has it.
 pub fn read_tag(path: &Path, key: &str) -> Option<String> {
-    let out = Command::new(find_ffprobe()?)
+    let out = command(find_ffprobe()?)
         .args(["-v", "error", "-show_entries"])
         .arg(format!("format_tags={key}"))
         .args(["-of", "default=noprint_wrappers=1:nokey=1"])
@@ -162,7 +176,7 @@ pub fn read_tag(path: &Path, key: &str) -> Option<String> {
 
 /// Duration of the first audio stream of a file (not the container: they differ in our captures).
 pub fn audio_duration(path: &Path) -> Option<f64> {
-    let out = Command::new(find_ffprobe()?)
+    let out = command(find_ffprobe()?)
         .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0"])
         .arg(path)
         .stdin(Stdio::null())

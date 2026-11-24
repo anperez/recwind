@@ -30,6 +30,8 @@ Pick one. All of them need nothing else except where noted.
 | **Tarball, bundled** `recwind-<version>-linux-x86_64-bundled.tar.gz` | Linux | Nothing: ffmpeg is inside (about 150 MB). |
 | **Tarball** `recwind-<version>-linux-x86_64.tar.gz` | Linux | `ffmpeg` installed (`apt install ffmpeg`, `dnf install ffmpeg`). About 5 MB. |
 | **Disk image** `Recwind-<version>-macos.dmg` | macOS | Not published yet: [build it yourself](#building-the-macos-app). |
+| **Zip, bundled** `recwind-<version>-windows-x86_64-bundled.zip` | Windows | Nothing: unzip and run `recwind.exe` (ffmpeg is inside). Experimental, see [Windows](#windows). |
+| **Zip** `recwind-<version>-windows-x86_64.zip` | Windows | `ffmpeg.exe` and `ffprobe.exe` in a folder called `ffmpeg` next to `recwind.exe`, or in your `PATH`. |
 
 The Linux binaries are built on Ubuntu 22.04, so they run on any distribution with glibc 2.35 or newer
 (Ubuntu 22.04+, Debian 12+, Fedora 36+). They need the ALSA library to play audio, which almost every desktop
@@ -46,6 +48,17 @@ Capturing on macOS (AVFoundation) and Windows (DirectShow) follows ffmpeg's docu
 The app is not signed with an Apple Developer ID. The first time, right-click it and choose **Open**.
 macOS asks for permission to use the camera and the microphone: allow both, or the capture card shows
 nothing. If the disk image was built without ffmpeg, install it with `brew install ffmpeg`.
+
+### Windows
+
+Experimental: the DirectShow capture path has not been run on a real machine yet. Unzip the folder anywhere and
+run `recwind.exe`; nothing is installed. If your capture card does not appear, run
+`ffmpeg -list_devices true -f dshow -i dummy` in a command prompt and check the names Windows gives it.
+Windows SmartScreen may warn about an unsigned program: choose *More info* and then *Run anyway*.
+
+The zips are cross-compiled on Linux (`x86_64-pc-windows-gnu`, mingw-w64) by `release-windows.yml`, which is run
+by hand with the tag of an existing release. To build on Windows itself: install Rust (`rustup`, the MSVC
+toolchain) and the Visual Studio Build Tools with the C++ workload, then `cargo build --release`.
 
 ### Building the macOS app
 

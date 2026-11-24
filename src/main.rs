@@ -1,3 +1,6 @@
+// No console window behind the app on Windows (release builds only, so `cargo run` still prints).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod audio;
 mod capture;

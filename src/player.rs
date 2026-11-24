@@ -8,7 +8,7 @@ use crate::ffmpeg::{find_ffmpeg, MediaInfo};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -170,7 +170,7 @@ impl Player {
         self.error = None;
 
         let (w, h) = self.size;
-        let mut cmd = Command::new(ff);
+        let mut cmd = crate::ffmpeg::command(ff);
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-ss", &format!("{from:.3}"), "-re", "-i"])
             .arg(&self.path)
             .args(["-map", "0:v:0", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "rgb24", "-f", "rawvideo"])
@@ -262,7 +262,7 @@ impl Drop for Player {
 
 /// One RGB frame at `t` seconds, scaled to `w`x`h`.
 pub fn grab_frame(ffmpeg: &std::path::Path, path: &std::path::Path, t: f64, w: usize, h: usize) -> Option<Vec<u8>> {
-    let mut child = Command::new(ffmpeg)
+    let mut child = crate::ffmpeg::command(ffmpeg)
         .args(["-v", "error", "-ss", &format!("{t:.3}"), "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-an", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])

@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Print the text that goes next to a bundled ffmpeg: what it is, its license, and where its source code is.
-#   ffmpeg-notice.sh <path/to/ffmpeg>
+#   ffmpeg-notice.sh <path/to/ffmpeg> [<build description>]
+# The second argument is for a build that cannot be run on this machine (the Windows one), whose version is
+# then not asked from the binary.
 # GPL builds must come with an offer of the source, so every bundled package carries this note.
 set -uo pipefail
 ff="${1:?path to ffmpeg}"
-version="$("$ff" -version 2>/dev/null | head -1 || true)"
+version="${2:-$("$ff" -version 2>/dev/null | head -1 || true)}"
 cat <<TXT
 This folder contains ffmpeg and ffprobe, which Recwind runs as separate programs.
 
   ${version:-ffmpeg (version unknown)}
 
-They are a static build made by the BtbN FFmpeg-Builds project with the options --enable-gpl and
+They are a build made by the BtbN FFmpeg-Builds project with the options --enable-gpl and
 --enable-libx264, so they are licensed under the GNU General Public License (see the LICENSE files here).
 The libraries inside keep their own licenses, which are listed in ffmpeg's -L option:  ffmpeg -L
 

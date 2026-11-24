@@ -6,7 +6,7 @@ use crate::ffmpeg::{audio_duration, find_ffmpeg};
 use crate::i18n::{tr, trf};
 use crate::meta::Tags;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 pub enum Finalized {
     NothingRecorded,
@@ -22,7 +22,7 @@ pub fn segment_path(final_path: &Path, n: usize) -> PathBuf {
 
 fn run_ffmpeg(args: &[&std::ffi::OsStr]) -> Result<(), String> {
     let ff = find_ffmpeg().ok_or_else(|| tr("ffmpeg was not found in PATH").to_string())?;
-    let out = Command::new(ff)
+    let out = crate::ffmpeg::command(ff)
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(args)
         .stdin(Stdio::null())
