@@ -142,6 +142,9 @@ pub fn ok_row(ui: &mut Ui, text: &str) -> bool {
     done || ui.input(|i| i.key_pressed(Key::Escape))
 }
 
+/// Red text for something that must be fixed before saving.
+pub const ERROR: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
+
 /// Amber, used for "paused".
 pub const AMBER: Color32 = Color32::from_rgb(0xf5, 0xa6, 0x23);
 

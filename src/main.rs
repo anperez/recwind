@@ -5,12 +5,14 @@ mod app;
 mod audio;
 mod capture;
 mod capture_view;
+mod detector;
 mod devices;
 #[cfg(feature = "screenshot")]
 mod devtools;
 mod dialogs;
 mod editlist;
 mod editor_view;
+mod events;
 mod export;
 mod ffmpeg;
 mod i18n;
@@ -20,6 +22,7 @@ mod meta;
 mod player;
 mod quality;
 mod recorder;
+mod session;
 mod settings;
 #[cfg(test)]
 mod testutil;

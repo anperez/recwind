@@ -114,8 +114,10 @@ mod tests {
         ("capture_view.rs", include_str!("capture_view.rs")),
         ("devices.rs", include_str!("devices.rs")),
         ("editor_view.rs", include_str!("editor_view.rs")),
+        ("events.rs", include_str!("events.rs")),
         ("export.rs", include_str!("export.rs")),
         ("recorder.rs", include_str!("recorder.rs")),
+        ("session.rs", include_str!("session.rs")),
         ("timeline.rs", include_str!("timeline.rs")),
         ("ui.rs", include_str!("ui.rs")),
     ];

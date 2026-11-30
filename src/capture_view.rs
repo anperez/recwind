@@ -1,30 +1,23 @@
 //! The capture screen: live preview, record / pause / stop, destination file.
 
 use crate::audio::AudioOut;
-use crate::capture::{Capture, Frame};
+use crate::capture::Frame;
 use crate::devices::CaptureConfig;
 use crate::dialogs::{self, Pick};
+use crate::events::{self, Event, Hooks};
 use crate::i18n::{tr, trf};
 use crate::icons::{icon_button, icon_toggle, RED};
 use crate::meta::{self, Tags};
 use crate::quality::{Encoding, Quality};
-use crate::recorder::{self, Finalized};
+pub use crate::session::RecState;
+use crate::session::{Plan, Session, TapeEnd, TapeEndAction};
 use crate::settings::Settings;
 use crate::ui;
 use eframe::egui::{self, Color32, Context, Key, RichText, TextureHandle, TextureOptions, Ui};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum RecState {
-    Idle,
-    Recording,
-    Paused,
-    /// The segments are being joined in the background.
-    Finalizing,
-}
+use std::time::Duration;
 
 /// Something the app (not this view) has to do.
 pub enum Action {
@@ -49,76 +42,57 @@ pub fn temp_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
+/// Where the notifications and hooks of `settings` send events.
+pub fn hooks(settings: &Settings) -> Hooks {
+    Hooks { desktop: settings.notify_desktop, command: settings.hook_command.clone(), url: settings.hook_url.clone() }
+}
+
 pub struct CaptureView {
-    capture: Option<Capture>,
-    pub state: RecState,
+    /// the recording itself; this view only drives and draws it
+    pub session: Session,
     custom_path: Option<PathBuf>,
-    pub final_path: PathBuf,
-    /// title and date of the recording in progress
-    tags: Tags,
     path_text: String,
-    segments: Vec<PathBuf>,
-    acc: Duration,
-    seg_start: Option<Instant>,
-    pub last_file: Option<PathBuf>,
     max_min: u32,
     listen: bool,
     volume: f32,
     texture: Option<TextureHandle>,
-    pub status: String,
     ask_overwrite: Option<PathBuf>,
-    error: Option<String>,
     pick: Option<Pick>,
     pub quit_requested: bool,
-    /// size on disk of the recording so far (all its segments), refreshed twice a second
-    size_bytes: u64,
-    size_polled: Instant,
-    repaint: Arc<dyn Fn() + Send + Sync>,
-    finalizing: Option<Receiver<Finalized>>,
-    /// Tests only: ffmpeg input arguments standing in for the capture card.
-    #[cfg(test)]
-    pub test_inputs: Option<Vec<String>>,
+    /// failures of the notifications and hooks, which run in the background
+    hook_errors: (Sender<String>, Receiver<String>),
+    /// the events sent so far (tests look at them instead of sending anything)
+    sent: Vec<Event>,
 }
 
 impl CaptureView {
     pub fn new(ctx: &Context, audio: Option<&AudioOut>) -> Self {
-        let repaint = repaint_fn(ctx);
-        let capture = Capture::new(repaint.clone(), audio.map(|a| (a.shared.clone(), a.rate))).ok();
         CaptureView {
-            capture,
-            state: RecState::Idle,
+            session: Session::new(repaint_fn(ctx), audio.map(|a| (a.shared.clone(), a.rate))),
             custom_path: None,
-            final_path: PathBuf::new(),
-            tags: Tags::default(),
             path_text: String::new(),
-            segments: vec![],
-            acc: Duration::ZERO,
-            seg_start: None,
-            last_file: None,
             max_min: 240,
             listen: true,
             volume: 0.8,
             texture: None,
-            status: String::new(),
             ask_overwrite: None,
-            error: None,
             pick: None,
             quit_requested: false,
-            size_bytes: 0,
-            size_polled: Instant::now(),
-            repaint,
-            finalizing: None,
-            #[cfg(test)]
-            test_inputs: None,
+            hook_errors: channel(),
+            sent: vec![],
         }
     }
 
-    fn run_capture(&mut self, cfg: &CaptureConfig, out: Option<&Path>, max_s: Option<u64>) -> Result<(), String> {
-        #[cfg(test)]
-        if let Some(inputs) = self.test_inputs.clone() {
-            return self.capture.as_mut().ok_or("no capture")?.run_with_inputs(inputs, out, max_s, &cfg.encoding, &cfg.tags);
-        }
-        self.capture.as_mut().ok_or_else(|| "no capture".to_string())?.run(cfg, out, max_s)
+    pub fn state(&self) -> RecState {
+        self.session.state
+    }
+
+    pub fn status(&self) -> &str {
+        &self.session.status
+    }
+
+    pub fn last_file(&self) -> Option<&PathBuf> {
+        self.session.last_saved.as_ref()
     }
 
     fn cfg(settings: &Settings) -> CaptureConfig {
@@ -133,18 +107,21 @@ impl CaptureView {
         }
     }
 
+    fn plan(&self, settings: &Settings) -> Plan {
+        Plan {
+            cfg: Self::cfg(settings),
+            limit: Duration::from_secs(self.max_min as u64 * 60),
+            tape_end: TapeEnd {
+                action: TapeEndAction::from_key(&settings.tape_end),
+                hold: Duration::from_secs(settings.tape_end_seconds as u64),
+            },
+        }
+    }
+
     // ------------------------------------------------------------------ control
     pub fn restart_preview(&mut self, settings: &Settings) {
-        let cfg = Self::cfg(settings);
-        if !cfg.is_complete() {
-            self.status = tr("No inputs configured: File > Capture settings").to_string();
-            return;
-        }
         self.texture = None;
-        match self.run_capture(&cfg, None, None) {
-            Ok(()) => self.status = tr("Preview active").to_string(),
-            Err(e) => self.status = e,
-        }
+        self.session.preview(Self::cfg(settings));
     }
 
     fn target_path(&self) -> PathBuf {
@@ -159,168 +136,54 @@ impl CaptureView {
         if !Self::cfg(settings).is_complete() {
             return Some(Action::OpenSettings);
         }
-        if self.state == RecState::Idle {
-            let path = self.target_path();
-            if path.exists() {
-                self.ask_overwrite = Some(path);
-                return None;
+        match self.session.state {
+            RecState::Idle => {
+                let path = self.target_path();
+                if path.exists() {
+                    self.ask_overwrite = Some(path);
+                    return None;
+                }
+                self.begin(path, settings);
             }
-            self.begin(path);
+            RecState::Paused => self.session.resume(self.plan(settings)),
+            _ => {}
         }
-        self.record_segment(settings);
         None
     }
 
-    fn begin(&mut self, path: PathBuf) {
-        self.path_text = path.display().to_string();
-        // a title only if the user chose the file name: the temporary ones are just a timestamp
+    /// The tags of a new recording: a title only if the user chose the file name (the temporary ones are
+    /// just a timestamp), and the date.
+    fn new_tags(&self) -> Tags {
         let title = self.custom_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string());
-        self.tags = Tags::new(title.as_deref(), Some(meta::now()));
-        self.final_path = path;
-        self.segments.clear();
-        self.acc = Duration::ZERO;
-        self.size_bytes = 0;
+        Tags::new(title.as_deref(), Some(meta::now()))
     }
 
-    fn record_segment(&mut self, settings: &Settings) {
-        let remaining = (self.max_min as u64 * 60).saturating_sub(self.acc.as_secs());
-        if remaining == 0 {
-            self.stop(settings);
-            return;
-        }
-        let seg = recorder::segment_path(&self.final_path, self.segments.len() + 1);
-        self.segments.push(seg.clone());
-        self.state = RecState::Recording;
-        self.seg_start = Some(Instant::now());
-        let mut cfg = Self::cfg(settings);
-        cfg.tags = self.tags.clone();
-        if let Err(e) = self.run_capture(&cfg, Some(&seg), Some(remaining)) {
-            self.error = Some(e);
-        }
-        // the file name is already in the destination box, so the status just says what is happening
-        self.status = tr("Recording…").to_string();
-    }
-
-    fn end_segment(&mut self) {
-        if let Some(c) = self.capture.as_mut() {
-            c.stop();
-        }
-        if let Some(s) = self.seg_start.take() {
-            self.acc += s.elapsed();
-        }
-    }
-
-    fn pause(&mut self, settings: &Settings) {
-        if self.state != RecState::Recording {
-            return;
-        }
-        self.end_segment();
-        self.state = RecState::Paused;
-        self.restart_preview(settings);
-        self.status = tr("Paused").to_string();
-    }
-
-    pub fn stop(&mut self, _settings: &Settings) {
-        if matches!(self.state, RecState::Idle | RecState::Finalizing) {
-            return;
-        }
-        if self.state == RecState::Recording {
-            self.end_segment();
-        }
-        self.finalize();
-    }
-
-    /// Join the segments into the final file in the background; `tick` picks up the result.
-    fn finalize(&mut self) {
-        self.state = RecState::Finalizing;
-        self.status = tr("Joining segments…").to_string();
-        let (tx, rx) = channel();
-        let (segments, final_path, repaint) = (self.segments.clone(), self.final_path.clone(), self.repaint.clone());
-        let tags = self.tags.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(recorder::finalize(&segments, &final_path, &tags));
-            repaint();
-        });
-        self.finalizing = Some(rx);
-    }
-
-    /// The result of joining: report it and go back to the preview.
-    fn finished(&mut self, settings: &Settings, result: Finalized) {
-        self.state = RecState::Idle;
-        let msg = match result {
-            Finalized::NothingRecorded => tr("Nothing was recorded").to_string(),
-            Finalized::Saved => {
-                self.last_file = Some(self.final_path.clone());
-                // the path is in the box above and the size next to it, so there is nothing to repeat
-                tr("Saved").to_string()
-            }
-            Finalized::Failed(e) => e,
-        };
-        self.segments.clear();
-        self.size_bytes = std::fs::metadata(&self.final_path).map(|m| m.len()).unwrap_or(self.size_bytes);
-        self.restart_preview(settings);
-        self.status = msg;
-    }
-
-    /// Like `finalize`, but waits for it (used when quitting, so no half-joined files are left).
-    fn finalize_now(&mut self, settings: &Settings) {
-        let result = recorder::finalize(&self.segments, &self.final_path, &self.tags);
-        self.finished(settings, result);
+    fn begin(&mut self, path: PathBuf, settings: &Settings) {
+        self.path_text = path.display().to_string();
+        let tags = self.new_tags();
+        self.session.start(path, tags, self.plan(settings));
     }
 
     pub fn shutdown(&mut self) {
-        if let Some(c) = self.capture.as_mut() {
-            c.shutdown();
-        }
-    }
-
-    fn elapsed(&self) -> Duration {
-        self.acc
-            + if self.state == RecState::Recording {
-                self.seg_start.map(|s| s.elapsed()).unwrap_or_default()
-            } else {
-                Duration::ZERO
-            }
+        self.session.shutdown();
     }
 
     // ------------------------------------------------------------------ per frame
-    /// Everything that is not drawing: new frames, ffmpeg exiting, dialog results, key presses.
+    /// Everything that is not drawing: new frames, the recording moving along, its events, dialog
+    /// results, key presses.
     pub fn tick(&mut self, ctx: &Context, settings: &Settings, audio: Option<&AudioOut>) -> Option<Action> {
         // monitoring volume
         if let Some(a) = audio {
             a.shared.set_volume(if self.listen { self.volume } else { 0.0 });
         }
-        // preview frames
-        let frame = self.capture.as_ref().and_then(|c| c.take_frame());
-        if let Some(f) = frame {
+        if let Some(f) = self.session.poll() {
             self.set_frame(ctx, f);
         }
-        // ffmpeg ended on its own (error, or the time limit)
-        let exit = self.capture.as_mut().and_then(|c| c.poll_exit());
-        if let Some(e) = exit {
-            if self.state == RecState::Recording {
-                if let Some(s) = self.seg_start.take() {
-                    self.acc += s.elapsed();
-                }
-                if e.code != 0 {
-                    self.error = Some(if e.log.is_empty() {
-                        trf("ffmpeg exited with code {code}", &[("code", e.code.to_string())])
-                    } else {
-                        e.log
-                    });
-                }
-                self.finalize();
-            } else {
-                let last = e.log.lines().last().unwrap_or("").to_string();
-                self.status = trf("Preview stopped: {err}", &[("err", if last.is_empty() { e.code.to_string() } else { last })]);
-            }
+        for event in self.session.take_events() {
+            self.send(&event, settings);
         }
-        // the segments finished joining
-        if let Some(rx) = &self.finalizing {
-            if let Ok(result) = rx.try_recv() {
-                self.finalizing = None;
-                self.finished(settings, result);
-            }
+        if let Ok(e) = self.hook_errors.1.try_recv() {
+            self.session.status = e;
         }
         // chosen destination
         if let Some(rx) = &self.pick {
@@ -335,18 +198,23 @@ impl CaptureView {
                 }
             }
         }
-        if self.state == RecState::Recording {
+        if self.session.state == RecState::Recording {
             ctx.request_repaint_after(Duration::from_millis(250)); // keeps the clock moving
-        }
-        if self.state != RecState::Idle && self.size_polled.elapsed() >= Duration::from_millis(500) {
-            self.size_polled = Instant::now();
-            self.size_bytes = self.segments.iter().filter_map(|s| std::fs::metadata(s).ok()).map(|m| m.len()).sum();
         }
         self.handle_keys(ctx, settings)
     }
 
+    /// Tell the outside world (notifications, hooks). Tests only keep the events.
+    fn send(&mut self, event: &Event, settings: &Settings) {
+        if !cfg!(test) {
+            events::send(event, &hooks(settings), &self.hook_errors.0);
+        }
+        self.sent.push(event.clone());
+    }
+
     fn handle_keys(&mut self, ctx: &Context, settings: &Settings) -> Option<Action> {
-        if ctx.egui_wants_keyboard_input() || self.ask_overwrite.is_some() || self.error.is_some() || self.quit_requested {
+        if ctx.egui_wants_keyboard_input() || self.ask_overwrite.is_some() || self.session.error.is_some() || self.quit_requested
+        {
             return None;
         }
         let (r, p, s) = ctx.input_mut(|i| {
@@ -356,14 +224,14 @@ impl CaptureView {
                 i.consume_key(egui::Modifiers::NONE, Key::S),
             )
         });
-        if r && self.state != RecState::Recording {
+        if r && self.session.state != RecState::Recording {
             return self.start_or_resume(settings);
         }
         if p {
-            self.pause(settings);
+            self.session.pause();
         }
         if s {
-            self.stop(settings);
+            self.session.stop();
         }
         None
     }
@@ -384,29 +252,37 @@ impl CaptureView {
         egui::Panel::bottom("capture-controls").show_inside(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let idle = self.state == RecState::Idle;
-                let busy = self.state == RecState::Finalizing;
+                let idle = self.session.state == RecState::Idle;
+                let busy = self.session.state == RecState::Finalizing;
                 let rec_tip = format!("{} (R)", tr(if idle { "Record" } else { "Resume" }));
-                let rec = icon_button(ui, "record", 28.0, Some(RED), !busy && self.state != RecState::Recording, &rec_tip);
-                if self.state == RecState::Recording {
+                let rec =
+                    icon_button(ui, "record", 28.0, Some(RED), !busy && self.session.state != RecState::Recording, &rec_tip);
+                if self.session.state == RecState::Recording {
                     // marked as "on", like a lit record button
                     ui.painter().rect_stroke(rec.rect, 6.0, egui::Stroke::new(2.0_f32, RED), egui::StrokeKind::Inside);
                 }
                 if rec.clicked() {
                     action = self.start_or_resume(settings);
                 }
-                if icon_button(ui, "pause", 28.0, None, self.state == RecState::Recording, &format!("{} (P)", tr("Pause")))
-                    .clicked()
+                if icon_button(
+                    ui,
+                    "pause",
+                    28.0,
+                    None,
+                    self.session.state == RecState::Recording,
+                    &format!("{} (P)", tr("Pause")),
+                )
+                .clicked()
                 {
-                    self.pause(settings);
+                    self.session.pause();
                 }
                 if icon_button(ui, "stop", 28.0, None, !idle && !busy, &format!("{} (S)", tr("Stop"))).clicked() {
-                    self.stop(settings);
+                    self.session.stop();
                 }
-                let secs = self.elapsed().as_secs();
+                let secs = self.session.elapsed().as_secs();
                 let clock = format!("{:02}:{:02}:{:02}", secs / 3600, secs % 3600 / 60, secs % 60);
                 let mut t = RichText::new(clock).monospace().size(22.0).strong();
-                if self.state == RecState::Recording {
+                if self.session.state == RecState::Recording {
                     t = t.color(RED);
                 }
                 ui.label(t);
@@ -430,11 +306,11 @@ impl CaptureView {
                 });
             });
             ui.horizontal(|ui| {
-                let idle = self.state == RecState::Idle;
+                let idle = self.session.state == RecState::Idle;
                 let buttons = 4.0 * (22.0 + 12.0 + ui.spacing().item_spacing.x);
                 // The file name with its size right after it: it grows while recording and stays as the final
                 // size afterwards. The name is cut short with "…" if it does not fit, never the size.
-                let size_text = (self.size_bytes > 0).then(|| ui::format_size(self.size_bytes));
+                let size_text = (self.session.size_bytes > 0).then(|| ui::format_size(self.session.size_bytes));
                 let size_font = egui::FontId::monospace(16.0);
                 let size_width = size_text
                     .as_ref()
@@ -486,12 +362,12 @@ impl CaptureView {
                     "film",
                     22.0,
                     None,
-                    idle && self.last_file.is_some(),
+                    idle && self.session.last_saved.is_some(),
                     tr("Open the last recording in the editor"),
                 )
                 .clicked()
                 {
-                    action = self.last_file.clone().map(Action::OpenEditor);
+                    action = self.session.last_saved.clone().map(Action::OpenEditor);
                 }
             });
             ui.add_space(4.0);
@@ -500,7 +376,7 @@ impl CaptureView {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
             ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
-            let on_air = rec_indicator(self.state);
+            let on_air = rec_indicator(self.session.state);
             if let Some(tex) = &self.texture {
                 let img = tex.size_vec2();
                 let scale = (rect.width() / img.x).min(rect.height() / img.y);
@@ -530,11 +406,20 @@ impl CaptureView {
             // While recording the picture gets a red frame and a REC badge; amber when paused
             if let Some(color) = on_air {
                 let now = ui.input(|i| i.time);
-                paint_rec_overlay(ui, rect, self.state, color, now);
+                paint_rec_overlay(ui, rect, self.session.state, color, now);
+            }
+            // a blue screen while recording: say so, and when it will count as the end of the tape
+            if let Some((blank, hold)) = self.session.no_picture() {
+                let text = if TapeEndAction::from_key(&settings.tape_end) == TapeEndAction::Stop {
+                    trf("No picture: stopping in {time}", &[("time", short_clock(hold.saturating_sub(blank)))])
+                } else {
+                    trf("No picture for {time}", &[("time", short_clock(blank))])
+                };
+                paint_notice(ui, rect, &text);
             }
         });
 
-        if self.state == RecState::Finalizing {
+        if self.session.state == RecState::Finalizing {
             ui::dialog(&ctx, "joining", tr("Joining segments…"), 340.0, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -556,20 +441,19 @@ impl CaptureView {
                 Some(true) => {
                     let _ = std::fs::remove_file(&path);
                     self.ask_overwrite = None;
-                    self.begin(path);
-                    self.record_segment(settings);
+                    self.begin(path, settings);
                 }
                 Some(false) => self.ask_overwrite = None,
                 None => {}
             }
         }
-        if let Some(msg) = self.error.clone() {
+        if let Some(msg) = self.session.error.clone() {
             let done = ui::dialog(ctx, "rec-error", tr("Recording error"), 460.0, |ui| {
                 ui.label(msg);
                 ui::ok_row(ui, tr("OK"))
             });
             if done {
-                self.error = None;
+                self.session.error = None;
             }
         }
         if self.quit_requested {
@@ -579,12 +463,7 @@ impl CaptureView {
             });
             match answer {
                 Some(true) => {
-                    if self.state == RecState::Recording {
-                        self.end_segment();
-                    }
-                    if matches!(self.state, RecState::Recording | RecState::Paused) {
-                        self.finalize_now(settings);
-                    }
+                    self.session.stop_now();
                     self.shutdown();
                     self.quit_requested = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -597,10 +476,10 @@ impl CaptureView {
 
     /// A close request while recording must ask first. Returns true if it is safe to close now.
     pub fn can_close(&mut self) -> bool {
-        match self.state {
+        match self.session.state {
             RecState::Idle => true,
             RecState::Finalizing => {
-                self.status = tr("Joining segments…").to_string(); // do not interrupt the join
+                self.session.status = tr("Joining segments…").to_string(); // do not interrupt the join
                 false
             }
             _ => {
@@ -636,6 +515,22 @@ fn paint_rec_overlay(ui: &Ui, rect: egui::Rect, state: RecState, color: Color32,
     painter.galley(pill.left_center() + egui::vec2(28.0, -galley.size().y / 2.0), galley, Color32::WHITE);
 }
 
+/// `1:05`, rounded up so a countdown never shows 0:00 before it is over.
+fn short_clock(d: Duration) -> String {
+    let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// A dark pill with a line of text at the bottom left of the picture.
+fn paint_notice(ui: &Ui, rect: egui::Rect, text: &str) {
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), Color32::WHITE);
+    let size = egui::vec2(galley.size().x + 24.0, 28.0);
+    let pill = egui::Rect::from_min_size(egui::pos2(rect.left() + 16.0, rect.bottom() - 16.0 - size.y), size);
+    painter.rect_filled(pill, 14.0, Color32::from_black_alpha(170));
+    painter.galley(pill.left_center() + egui::vec2(12.0, -galley.size().y / 2.0), galley, ui::AMBER);
+}
+
 pub fn repaint_fn(ctx: &Context) -> Arc<dyn Fn() + Send + Sync> {
     let ctx = ctx.clone();
     Arc::new(move || ctx.request_repaint())
@@ -645,32 +540,30 @@ pub fn repaint_fn(ctx: &Context) -> Arc<dyn Fn() + Send + Sync> {
 impl CaptureView {
     /// Dev only: the same, but paused.
     pub fn demo_paused(&mut self) {
-        self.demo_recording();
-        self.state = RecState::Paused;
-        self.status = tr("Paused").to_string();
+        self.demo(RecState::Paused);
     }
 
     /// Dev only: look as if a recording were in progress (a sparse 245 MB file, 1 min 23 s in).
     pub fn demo_recording(&mut self) {
+        self.demo(RecState::Recording);
+    }
+
+    fn demo(&mut self, state: RecState) {
         let path = temp_dir().join("recwind-demo-20261121-153000.mp4");
-        let seg = recorder::segment_path(&path, 1);
+        let seg = crate::recorder::segment_path(&path, 1);
         if let Ok(f) = std::fs::File::create(&seg) {
             let _ = f.set_len(257_212_416); // sparse: takes no disk space
         }
         self.path_text = path.display().to_string();
-        self.final_path = path;
-        self.segments = vec![seg];
-        self.acc = Duration::from_secs(83);
-        self.seg_start = Some(Instant::now());
-        self.state = RecState::Recording;
-        self.status = tr("Recording…").to_string();
+        self.session.demo(path, seg, Duration::from_secs(83), state);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{need_ffmpeg, stream_duration, temp_dir as test_dir};
+    use crate::testutil::{need_ffmpeg, temp_dir as test_dir};
+    use std::time::Instant;
 
     fn fake_inputs() -> Vec<String> {
         [
@@ -693,125 +586,55 @@ mod tests {
         Settings { video: "x".into(), audio: "y".into(), standard: "PAL".into(), language: "en".into(), ..Settings::default() }
     }
 
-    fn wait_ms(ctx: &Context, v: &mut CaptureView, s: &Settings, ms: u64) {
-        let end = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < end {
-            v.tick(ctx, s, None);
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// Keep ticking until `done` is true, or fail after `secs`. Waiting for the thing itself, not for a
-    /// fixed time, keeps these tests steady when the machine is busy running the rest of the suite.
+    /// Keep ticking until `done` is true, or fail after `secs`.
     fn wait_for(ctx: &Context, v: &mut CaptureView, s: &Settings, secs: u64, what: &str, done: impl Fn(&CaptureView) -> bool) {
         let end = Instant::now() + Duration::from_secs(secs);
         while !done(v) {
-            assert!(Instant::now() < end, "timed out waiting for {what} (status: {})", v.status);
+            assert!(Instant::now() < end, "timed out waiting for {what} (status: {})", v.status());
             v.tick(ctx, s, None);
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 
     #[test]
-    fn record_pause_resume_stop_produces_one_file() {
+    fn recording_from_the_screen_saves_the_file_and_sends_the_events() {
         need_ffmpeg!();
         let d = test_dir("view");
         let ctx = Context::default();
         let s = settings();
         let mut v = CaptureView::new(&ctx, None);
-        v.test_inputs = Some(fake_inputs());
+        v.session.test_inputs = Some(fake_inputs());
         v.custom_path = Some(d.join("recwind.mp4"));
-
-        assert_eq!(v.state, RecState::Idle);
         assert!(v.start_or_resume(&s).is_none());
-        assert_eq!(v.state, RecState::Recording);
-        assert_eq!(v.size_bytes, 0, "nothing is shown before the first poll");
-        wait_ms(&ctx, &mut v, &s, 2500);
-        wait_for(&ctx, &mut v, &s, 120, "the size to grow while recording", |v| v.size_bytes > 10_000);
-        let first = v.size_bytes;
-        v.pause(&s);
-        assert_eq!(v.state, RecState::Paused);
-        // what matters about the clock: it counted the recording, and it stops while paused
-        let at_pause = v.elapsed();
-        assert!(at_pause >= Duration::from_secs(2), "elapsed {at_pause:?}");
-        wait_ms(&ctx, &mut v, &s, 800);
-        assert_eq!(v.elapsed(), at_pause, "the clock must not run while paused");
-        assert!(v.start_or_resume(&s).is_none(), "resume");
-        assert_eq!(v.state, RecState::Recording);
-        wait_ms(&ctx, &mut v, &s, 2500);
-        wait_for(&ctx, &mut v, &s, 120, "the size to keep growing after a pause", |v| v.size_bytes > first);
-        v.stop(&s);
-        assert_eq!(v.state, RecState::Finalizing);
-        let end = Instant::now() + Duration::from_secs(120);
-        while v.state != RecState::Idle && Instant::now() < end {
-            v.tick(&ctx, &s, None);
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(v.state, RecState::Idle, "status: {}", v.status);
+        assert_eq!(v.state(), RecState::Recording);
+        wait_for(&ctx, &mut v, &s, 120, "some recording", |v| v.session.size_bytes > 10_000);
+        v.session.stop();
+        wait_for(&ctx, &mut v, &s, 120, "the join", |v| v.state() == RecState::Idle);
         let file = d.join("recwind.mp4");
-        assert!(file.exists(), "status: {}", v.status);
-        assert_eq!(v.last_file.as_deref(), Some(file.as_path()));
-        let left: Vec<_> =
-            std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
-        assert_eq!(left, ["recwind.mp4"], "the segments should be gone");
-        assert_eq!(v.size_bytes, std::fs::metadata(&file).unwrap().len(), "the size shown ends as the final file size");
-        // a file name chosen by the user is the title, and the joined (paused) recording has the date too
+        assert_eq!(v.last_file(), Some(&file), "status: {}", v.status());
+        let names: Vec<_> = v.sent.iter().map(|e| e.name()).collect();
+        assert_eq!(names, ["recording_started", "recording_saved"]);
+        // a file name chosen by the user is the title
         assert_eq!(crate::ffmpeg::read_tag(&file, "title").as_deref(), Some("recwind"));
-        let date = crate::ffmpeg::read_tag(&file, "date").expect("the date");
-        assert!(date.len() >= 20 && date.as_bytes()[10] == b'T', "{date}");
-        // How much was recorded depends on how fast the machine is, so only check that there is video
-        // and that audio and video are the same length to within what ffmpeg drops on stop. (The audio
-        // gap at the join is checked without real-time recording, in recorder::tests.)
-        let (vd, ad) = (stream_duration(&file, "v"), stream_duration(&file, "a"));
-        assert!(vd > 0.5 && vd - ad > -0.5 && vd - ad < 3.0, "video {vd} audio {ad}");
+        // the same file again asks before overwriting it
+        assert!(v.start_or_resume(&s).is_none());
+        assert_eq!(v.ask_overwrite.as_ref(), Some(&file));
+        assert_eq!(v.state(), RecState::Idle);
         v.shutdown();
         let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
-    fn the_time_limit_stops_and_saves() {
-        need_ffmpeg!();
-        let d = test_dir("limit-view");
+    fn the_settings_make_the_plan() {
         let ctx = Context::default();
-        let s = settings();
-        let mut v = CaptureView::new(&ctx, None);
-        v.test_inputs = Some(fake_inputs());
-        v.custom_path = Some(d.join("lim.mp4"));
-        v.max_min = 1;
-        // pretend 59 s were already recorded, so only ~1 s of the minute is left
-        v.begin(d.join("lim.mp4"));
-        v.acc = Duration::from_secs(59);
-        v.record_segment(&s);
-        let end = Instant::now() + Duration::from_secs(120);
-        while v.state != RecState::Idle && Instant::now() < end {
-            v.tick(&ctx, &s, None);
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(v.state, RecState::Idle, "status: {}", v.status);
-        assert!(d.join("lim.mp4").exists(), "status: {}", v.status);
-        v.shutdown();
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    #[test]
-    fn nothing_is_recorded_if_stopped_at_once() {
-        need_ffmpeg!();
-        let d = test_dir("none");
-        let ctx = Context::default();
-        let s = settings();
-        let mut v = CaptureView::new(&ctx, None);
-        v.test_inputs = Some(fake_inputs());
-        v.custom_path = Some(d.join("none.mp4"));
-        v.start_or_resume(&s);
-        v.stop(&s);
-        let end = Instant::now() + Duration::from_secs(120);
-        while v.state != RecState::Idle && Instant::now() < end {
-            v.tick(&ctx, &s, None);
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(v.state, RecState::Idle);
-        v.shutdown();
-        let _ = std::fs::remove_dir_all(d);
+        let v = CaptureView::new(&ctx, None);
+        let s = Settings { tape_end: "notify".into(), tape_end_seconds: 90, ..settings() };
+        let p = v.plan(&s);
+        assert_eq!(p.limit, Duration::from_secs(240 * 60));
+        assert_eq!(p.tape_end, TapeEnd { action: TapeEndAction::Notify, hold: Duration::from_secs(90) });
+        assert_eq!(p.cfg.video, "x");
+        let h = hooks(&Settings { hook_url: "http://ntfy.lan/vhs".into(), ..settings() });
+        assert_eq!(h, Hooks { desktop: true, command: String::new(), url: "http://ntfy.lan/vhs".into() });
     }
 
     #[test]
@@ -862,7 +685,7 @@ mod tests {
         assert!(h.query_by_label("245 MB").is_none(), "no size before there is a recording");
         {
             let v = h.state_mut().0.as_mut().unwrap();
-            v.size_bytes = 257_212_416;
+            v.session.size_bytes = 257_212_416;
             v.path_text = "/var/tmp/recwind-20261121-120000.mp4".into();
         }
         h.run_steps(5);
@@ -877,11 +700,10 @@ mod tests {
         let ctx = Context::default();
         let mut v = CaptureView::new(&ctx, None);
         v.custom_path = None;
-        v.begin(temp_dir().join("recwind-20261121-153000.mp4"));
-        assert_eq!(v.tags.title, None, "a temporary file is just a timestamp");
-        assert!(v.tags.date.is_some(), "but it has a date");
+        let tags = v.new_tags();
+        assert_eq!(tags.title, None, "a temporary file is just a timestamp");
+        assert!(tags.date.is_some(), "but it has a date");
         v.custom_path = Some(PathBuf::from("/videos/Holidays 1994.mp4"));
-        v.begin(PathBuf::from("/videos/Holidays 1994.mp4"));
-        assert_eq!(v.tags.title.as_deref(), Some("Holidays 1994"));
+        assert_eq!(v.new_tags().title.as_deref(), Some("Holidays 1994"));
     }
 }

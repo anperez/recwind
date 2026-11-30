@@ -14,7 +14,20 @@ pub struct Settings {
     pub quality: String,
     /// ffmpeg encoding options, used when `quality` is "custom"
     pub custom_args: String,
+    /// at the end of the tape: "stop" | "notify" | "off"
+    pub tape_end: String,
+    /// how long without a picture is the end of the tape
+    pub tape_end_seconds: u32,
+    /// desktop notifications (tape ended, recording saved, errors)
+    pub notify_desktop: bool,
+    /// a command run on every event
+    pub hook_command: String,
+    /// a URL every event is POSTed to, as JSON
+    pub hook_url: String,
 }
+
+/// The range allowed for `tape_end_seconds`.
+pub const TAPE_END_SECONDS: std::ops::RangeInclusive<u32> = 10..=600;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -25,6 +38,11 @@ impl Default for Settings {
             language: "auto".into(),
             quality: "high".into(),
             custom_args: String::new(),
+            tape_end: "stop".into(),
+            tape_end_seconds: 60,
+            notify_desktop: true,
+            hook_command: String::new(),
+            hook_url: String::new(),
         }
     }
 }
@@ -47,6 +65,15 @@ pub fn parse(text: &str) -> Settings {
             "quality" if ["high", "medium", "low", "custom"].contains(&v.as_str()) => s.quality = v,
             // kept exactly as typed: it may contain quotes and `=`
             "custom_args" => s.custom_args = raw.trim().to_string(),
+            "tape_end" if ["stop", "notify", "off"].contains(&v.as_str()) => s.tape_end = v,
+            "tape_end_seconds" => {
+                if let Ok(n) = v.parse::<u32>() {
+                    s.tape_end_seconds = n.clamp(*TAPE_END_SECONDS.start(), *TAPE_END_SECONDS.end());
+                }
+            }
+            "notify_desktop" => s.notify_desktop = v != "false",
+            "hook_command" => s.hook_command = raw.trim().to_string(),
+            "hook_url" => s.hook_url = v,
             _ => {}
         }
     }
@@ -55,10 +82,21 @@ pub fn parse(text: &str) -> Settings {
 
 pub fn serialize(s: &Settings) -> String {
     // a custom value is one line: line breaks would end it early
-    let custom = s.custom_args.replace(['\n', '\r'], " ");
+    let one_line = |v: &str| v.replace(['\n', '\r'], " ");
     format!(
-        "[General]\naudio={}\ncustom_args={}\nlanguage={}\nquality={}\nstandard={}\nvideo={}\n",
-        s.audio, custom, s.language, s.quality, s.standard, s.video
+        "[General]\naudio={}\ncustom_args={}\nhook_command={}\nhook_url={}\nlanguage={}\nnotify_desktop={}\nquality={}\n\
+         standard={}\ntape_end={}\ntape_end_seconds={}\nvideo={}\n",
+        s.audio,
+        one_line(&s.custom_args),
+        one_line(&s.hook_command),
+        one_line(&s.hook_url),
+        s.language,
+        s.notify_desktop,
+        s.quality,
+        s.standard,
+        s.tape_end,
+        s.tape_end_seconds,
+        s.video
     )
 }
 
@@ -87,6 +125,11 @@ mod tests {
             language: "es".into(),
             quality: "medium".into(),
             custom_args: String::new(),
+            tape_end: "notify".into(),
+            tape_end_seconds: 90,
+            notify_desktop: false,
+            hook_command: "sh -c 'curl -d \"$RECWIND_MESSAGE\" ntfy.lan/vhs'".into(),
+            hook_url: "http://homeassistant.lan:8123/api/webhook/recwind".into(),
         };
         assert_eq!(parse(&serialize(&s)), s);
     }
@@ -131,7 +174,15 @@ mod tests {
 
     #[test]
     fn ignores_garbage() {
-        let s = parse("standard=SECAM\nlanguage=fr\nquality=ultra\nnonsense\n");
+        let s = parse("standard=SECAM\nlanguage=fr\nquality=ultra\nnonsense\ntape_end=rewind\ntape_end_seconds=soon\n");
         assert_eq!((s.standard.as_str(), s.language.as_str(), s.quality.as_str()), ("PAL", "auto", "high"));
+        assert_eq!((s.tape_end.as_str(), s.tape_end_seconds), ("stop", 60));
+    }
+
+    #[test]
+    fn old_files_stop_at_the_end_of_the_tape_and_notify_on_the_desktop() {
+        let s = parse("[General]\naudio=a\nvideo=/dev/video1\n");
+        assert_eq!((s.tape_end.as_str(), s.tape_end_seconds, s.notify_desktop), ("stop", 60, true));
+        assert_eq!(parse("tape_end_seconds=1\n").tape_end_seconds, 10, "kept within its range");
     }
 }

@@ -15,6 +15,8 @@ dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 open = "5"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+notify-rust = "4.19.0"
+ureq = "3.5.2"
 
 # Windows: OpenGL from the default driver is 1.1 (VMs, remote desktop, some old drivers) and egui_glow needs 2.0, so
 # Windows renders with wgpu (Direct3D 12, with the software WARP adapter as a fallback) instead.

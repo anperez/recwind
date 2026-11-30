@@ -20,6 +20,10 @@ finish-args:
   - --socket=pulseaudio
   # recordings go to ~/Videos/Recwind
   - --filesystem=xdg-videos
+  # desktop notifications (end of the tape, recording saved)
+  - --talk-name=org.freedesktop.Notifications
+  # the optional URL hook, which POSTs each event (to ntfy, Home Assistant...)
+  - --share=network
 
 modules:
   # H.264 encoder, which the capture and the export use

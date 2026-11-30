@@ -145,7 +145,8 @@ needed. The release binary is about 12 MB.
 5. Recordings carry a **date** tag (when they started) and, if you chose the file name yourself, a **title**
    with that name. Temporary recordings have no title, since their name is just a timestamp.
 6. The **maximum duration** box (default 240 min) stops the recording automatically.
-7. When you stop, the film-strip button opens the recording in the editor.
+7. When the **tape ends**, the recording stops on its own (see below).
+8. When you stop, the film-strip button opens the recording in the editor.
 
 | Key | Action |
 |---|---|
@@ -179,6 +180,60 @@ app adds those flags after yours). The options are checked before they can be sa
 
 The same profile is offered when you export (and you can change it there). Exporting re-encodes, so a Low
 export from a High recording gives you a small copy and keeps the original.
+
+### End of the tape
+
+When a tape ends, the VCR shows a blue (or black) screen and often rewinds on its own. Recwind watches the
+picture while it records: when there has been **no picture** for a while (60 s by default), it counts as the
+end of the tape. "No picture" is a flat screen of one colour (the VCR's messages written on it, such as
+*STOP* or the counter, do not matter), a frozen frame, or no frames at all (signal lost).
+
+In *Capture settings > End of the tape* you choose what happens then:
+
+- **Stop and save** (the default): the recording stops, and the blue screen is cut off, keeping 2 s after the
+  picture went so nothing of the tape is lost. The cut is made without re-encoding.
+- **Only notify**: you are told, and the recording goes on.
+- **Off**: the recording goes on until you stop it or it reaches its maximum duration.
+
+While recording, a notice on the picture shows how long there has been no picture and, with *Stop and save*,
+when it will stop. A short fade to black in the middle of a tape is not mistaken for the end: it has to last
+the whole time set. A dark scene that is almost uniformly black for that long would be, so do not set it too
+short. Snow (a VCR that switches to its tuner) is not detected yet.
+
+### Notifications and hooks
+
+Recwind can tell you, and other programs, what happens to a recording. Everything runs locally; nothing goes
+through the cloud. In *Capture settings > Notifications*:
+
+- **Desktop notifications**: when the tape ends, when a recording is saved, and on errors.
+- **Command to run on each event**: a program, with its arguments (quotes work as in a shell; it is not run
+  through a shell, so use `sh -c '...'` for pipes). It gets the event in its environment (`RECWIND_EVENT`,
+  `RECWIND_FILE`, `RECWIND_TITLE`, `RECWIND_MESSAGE`) and, as JSON, on its standard input. It may run for up
+  to 60 s.
+- **URL to send each event to**: the JSON is POSTed to it (Home Assistant webhooks, n8n, your own server...).
+
+*Send a test* sends a `test` event to all of them. The events are `recording_started`, `tape_ended`,
+`recording_saved` and `recording_error`. Every event has `event`, `title` and `message` (in the app's
+language); the others add what applies:
+
+```json
+{"event": "recording_saved", "title": "Recording saved",
+ "message": "tape.mp4 (1:02:05, 245 MB)\nStopped at the end of the tape.",
+ "file": "/var/tmp/tape.mp4", "bytes": 257212416, "seconds": 3725.4, "reason": "tape_end"}
+```
+
+`reason` is `user`, `time_limit`, `tape_end` or `error`; `tape_ended` has `at_seconds` (where in the
+recording the picture went) and `recording_error` has `error`.
+
+With a self-hosted [ntfy](https://ntfy.sh), the URL `http://ntfy.lan/vhs?tpl=1&t={{.title}}&m={{.message}}`
+turns the JSON into a readable notification on your phone. Or, as a command:
+
+```sh
+sh -c 'curl -s -H "Title: $RECWIND_TITLE" -d "$RECWIND_MESSAGE" http://ntfy.lan/vhs'
+```
+
+In the Flatpak, the command runs inside the sandbox, so only programs in it (and in `/app`) are available;
+the URL works as usual.
 
 ### How pausing works
 
@@ -261,8 +316,11 @@ capture card or display. They skip themselves if ffmpeg is not installed.
 | Module | Role |
 |---|---|
 | `src/capture.rs` | Capture engine: the ffmpeg process, preview frames and the audio monitor |
-| `src/capture_view.rs` | Capture screen and the recording state machine |
-| `src/recorder.rs` | Joining the segments of a recording |
+| `src/session.rs` | A recording without any UI: record, pause, stop, join, end of the tape, events |
+| `src/capture_view.rs` | Capture screen: drives and draws the session, sends its events |
+| `src/detector.rs` | Is there a picture? Tells when a tape has ended (blue screen, frozen, no frames) |
+| `src/events.rs` | Recording events and where they go: desktop notifications, a command, a URL |
+| `src/recorder.rs` | Joining the segments of a recording (and cutting it at the end of the tape) |
 | `src/editlist.rs` | Edit model (clips, split, trim, undo), no UI |
 | `src/player.rs` | Editor playback (ffmpeg in real time, clocked by the audio device) and thumbnails |
 | `src/timeline.rs` | Timeline widget |
@@ -324,4 +382,6 @@ any later version** (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
 - Capture is tested on Linux only (see [macOS](#macos)).
 - The preview is 640x480 at 12 fps to keep the interface light. The recording itself is full resolution.
 - There is about a second of delay at the start of each recording or resume while ffmpeg starts.
+- The end of a tape is found from the picture only: a blue, black or frozen screen, or no frames. A VCR that
+  shows snow when the tape ends is not detected.
 - The editor shows frames from a separate ffmpeg, so scrubbing a long video takes a moment per frame.

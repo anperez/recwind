@@ -5,13 +5,16 @@ use crate::capture_view::{self, Action, CaptureView};
 use crate::devices::{self, Device};
 use crate::dialogs::{self, Pick};
 use crate::editor_view::EditorView;
+use crate::events::{self, Event};
 use crate::i18n::{self, tr};
 use crate::icons::icon_button;
 use crate::quality::{self, Encoding, Quality};
-use crate::settings::{self, Settings};
+use crate::session::TapeEndAction;
+use crate::settings::{self, Settings, TAPE_END_SECONDS};
 use crate::ui;
 use eframe::egui::{self, Context, Key, Modifiers, RichText, Ui};
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -23,11 +26,47 @@ struct SettingsDialog {
     video: Vec<Device>,
     audio: Vec<Device>,
     value: Settings,
+    /// what came of "Send a test": failures arrive on the channel
+    test: Option<String>,
+    test_errors: (Sender<String>, Receiver<String>),
 }
 
 impl SettingsDialog {
     fn new(current: &Settings) -> Self {
-        SettingsDialog { video: devices::video_devices(), audio: devices::audio_devices(), value: current.clone() }
+        Self::with(devices::video_devices(), devices::audio_devices(), current.clone())
+    }
+
+    fn with(video: Vec<Device>, audio: Vec<Device>, value: Settings) -> Self {
+        SettingsDialog { video, audio, value, test: None, test_errors: channel() }
+    }
+}
+
+/// One of a row of buttons where one is chosen (the video standard, the quality...).
+fn choice(ui: &mut Ui, text: &str, on: bool, width: f32) -> bool {
+    let text = RichText::new(text).size(14.5).color(if on { egui::Color32::WHITE } else { ui.visuals().text_color() });
+    let b = egui::Button::new(text)
+        .fill(if on { ui::ACCENT } else { ui.visuals().widgets.inactive.weak_bg_fill })
+        .min_size(egui::vec2(width, 30.0));
+    ui.add(b).clicked()
+}
+
+fn tape_end_label(a: TapeEndAction) -> &'static str {
+    match a {
+        TapeEndAction::Stop => tr("Stop and save"),
+        TapeEndAction::Notify => tr("Only notify"),
+        TapeEndAction::Off => tr("Off"),
+    }
+}
+
+fn tape_end_hint(a: TapeEndAction) -> &'static str {
+    match a {
+        TapeEndAction::Stop => {
+            tr("When the VCR shows a blue or black screen for this long, the recording stops and the blue screen is cut off.")
+        }
+        TapeEndAction::Notify => {
+            tr("When the VCR shows a blue or black screen for this long, you are told, and the recording goes on.")
+        }
+        TapeEndAction::Off => tr("The recording goes on until you stop it or it reaches its maximum duration."),
     }
 }
 
@@ -96,7 +135,7 @@ impl App {
     }
 
     fn open_settings(&mut self) {
-        if self.capture.state == capture_view::RecState::Idle {
+        if self.capture.state() == capture_view::RecState::Idle {
             self.dialog = Some(SettingsDialog::new(&self.settings));
         }
     }
@@ -141,13 +180,7 @@ impl App {
             ui::section(ui, tr("Video standard"));
             ui.horizontal(|ui| {
                 for s in ["PAL", "NTSC"] {
-                    let on = d.value.standard == s;
-                    let text =
-                        RichText::new(s).size(14.5).color(if on { egui::Color32::WHITE } else { ui.visuals().text_color() });
-                    let b = egui::Button::new(text)
-                        .fill(if on { ui::ACCENT } else { ui.visuals().widgets.inactive.weak_bg_fill })
-                        .min_size(egui::vec2(84.0, 30.0));
-                    if ui.add(b).clicked() {
+                    if choice(ui, s, d.value.standard == s, 84.0) {
                         d.value.standard = s.to_string();
                     }
                 }
@@ -157,16 +190,7 @@ impl App {
             ui::section(ui, tr("Quality"));
             ui.horizontal(|ui| {
                 for q in Quality::ALL {
-                    let on = Quality::from_key(&d.value.quality) == q;
-                    let text = RichText::new(ui::quality_label(q)).size(14.5).color(if on {
-                        egui::Color32::WHITE
-                    } else {
-                        ui.visuals().text_color()
-                    });
-                    let b = egui::Button::new(text)
-                        .fill(if on { ui::ACCENT } else { ui.visuals().widgets.inactive.weak_bg_fill })
-                        .min_size(egui::vec2(96.0, 30.0));
-                    if ui.add(b).clicked() {
+                    if choice(ui, ui::quality_label(q), Quality::from_key(&d.value.quality) == q, 96.0) {
                         d.value.quality = q.key().to_string();
                     }
                 }
@@ -193,13 +217,73 @@ impl App {
                         } else {
                             tr("These options cannot be read: check the quotes.")
                         };
-                        ui.label(RichText::new(msg).color(egui::Color32::from_rgb(0xe5, 0x48, 0x4d)).size(13.0));
+                        ui.label(RichText::new(msg).color(ui::ERROR).size(13.0));
                     }
                 }
                 if ui::secondary_button(ui, tr("Start from High")).clicked() {
                     d.value.custom_args = quality::high_as_text();
                 }
             }
+
+            ui::section(ui, tr("End of the tape"));
+            ui.horizontal(|ui| {
+                for a in TapeEndAction::ALL {
+                    if choice(ui, tape_end_label(a), TapeEndAction::from_key(&d.value.tape_end) == a, 96.0) {
+                        d.value.tape_end = a.key().to_string();
+                    }
+                }
+            });
+            let action = TapeEndAction::from_key(&d.value.tape_end);
+            if action != TapeEndAction::Off {
+                ui.horizontal(|ui| {
+                    ui.label(tr("No picture for"));
+                    ui.add(egui::DragValue::new(&mut d.value.tape_end_seconds).range(TAPE_END_SECONDS).suffix(" s"));
+                });
+            }
+            ui::note(ui, tape_end_hint(action));
+
+            ui::section(ui, tr("Notifications"));
+            ui.checkbox(&mut d.value.notify_desktop, tr("Desktop notifications"));
+            ui.add_space(4.0);
+            ui.label(tr("Command to run on each event"));
+            ui.add(
+                egui::TextEdit::singleline(&mut d.value.hook_command)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("/home/me/recwind-hook.sh"),
+            );
+            if crate::quality::split_args(&d.value.hook_command).is_err() {
+                options_ok = false;
+                ui.label(RichText::new(tr("This command cannot be read: check the quotes.")).color(ui::ERROR).size(13.0));
+            }
+            ui.label(tr("URL to send each event to"));
+            ui.add(
+                egui::TextEdit::singleline(&mut d.value.hook_url)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("http://ntfy.lan/vhs?tpl=1&m={{.message}}"),
+            );
+            let url = d.value.hook_url.trim();
+            if !url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
+                options_ok = false;
+                ui.label(RichText::new(tr("The URL must start with http:// or https://")).color(ui::ERROR).size(13.0));
+            }
+            ui::note(
+                ui,
+                tr("The command and the URL get every event (recording started, tape ended, saved, error) as JSON. The command also gets RECWIND_EVENT, RECWIND_FILE and RECWIND_MESSAGE in its environment."),
+            );
+            while let Ok(e) = d.test_errors.1.try_recv() {
+                d.test = Some(e);
+            }
+            ui.horizontal(|ui| {
+                if ui::secondary_button(ui, tr("Send a test")).clicked() {
+                    d.test = Some(tr("Sent: check that it arrived.").to_string());
+                    events::send(&Event::Test, &capture_view::hooks(&d.value), &d.test_errors.0);
+                }
+                if let Some(t) = &d.test {
+                    ui::note(ui, t);
+                }
+            });
 
             ui::section(ui, tr("Language"));
             // language names are written in their own language, so they can always be found
@@ -231,10 +315,10 @@ impl App {
     fn top_bar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let has_editor = self.editor.is_some();
-        let idle = self.capture.state == capture_view::RecState::Idle;
+        let idle = self.capture.state() == capture_view::RecState::Idle;
         ui.horizontal(|ui| {
             // a dot on the Capture tab tells you a recording is running even when you are in the editor
-            let badge = capture_view::rec_indicator(self.capture.state);
+            let badge = capture_view::rec_indicator(self.capture.state());
             if ui::tab(ui, "camera", tr("Capture"), self.tab == Tab::Capture, false, badge, "").clicked() {
                 self.tab = Tab::Capture;
             }
@@ -270,8 +354,7 @@ impl App {
         if self.pick.is_none() {
             let dir = self
                 .capture
-                .last_file
-                .as_ref()
+                .last_file()
                 .and_then(|p| p.parent())
                 .map(|p| p.to_path_buf())
                 .or_else(|| Some(capture_view::temp_dir()));
@@ -354,7 +437,7 @@ impl eframe::App for App {
 
         let status = match (self.tab, &self.editor) {
             (Tab::Editor, Some(e)) => e.status.clone(),
-            _ => self.capture.status.clone(),
+            _ => self.capture.status().to_string(),
         };
         egui::Panel::bottom("status").show_inside(ui, |ui| {
             ui.label(RichText::new(if self.status.is_empty() { status } else { self.status.clone() }).size(13.0));
@@ -470,22 +553,19 @@ mod tests {
     #[test]
     fn the_cog_cannot_be_used_while_recording() {
         let mut h = harness();
-        app(&mut h).capture.state = capture_view::RecState::Recording;
+        app(&mut h).capture.session.state = capture_view::RecState::Recording;
         h.run_steps(10);
         let cog = h.get_by_role_and_label(egui::accesskit::Role::Button, "Capture settings (Ctrl+,)");
         assert!(cog.accesskit_node().is_disabled(), "the cog is off while a recording is running");
-        app(&mut h).capture.state = capture_view::RecState::Idle;
+        app(&mut h).capture.session.state = capture_view::RecState::Idle;
     }
 
     #[test]
     fn settings_close_with_cancel_or_escape_without_saving() {
         let mut h = harness();
         app(&mut h).settings.standard = "PAL".into();
-        app(&mut h).dialog = Some(SettingsDialog {
-            video: vec![],
-            audio: vec![],
-            value: Settings { standard: "NTSC".into(), ..Settings::default() },
-        });
+        app(&mut h).dialog =
+            Some(SettingsDialog::with(vec![], vec![], Settings { standard: "NTSC".into(), ..Settings::default() }));
         h.run_steps(10);
         assert!(h.query_by_label("Capture settings").is_some(), "the dialog should be showing");
         assert!(
@@ -497,7 +577,7 @@ mod tests {
         assert!(app(&mut h).dialog.is_none());
         assert_eq!(app(&mut h).settings.standard, "PAL", "Cancel must not change the settings");
 
-        app(&mut h).dialog = Some(SettingsDialog { video: vec![], audio: vec![], value: Settings::default() });
+        app(&mut h).dialog = Some(SettingsDialog::with(vec![], vec![], Settings::default()));
         h.run_steps(10);
         h.key_press(Key::Escape);
         h.run_steps(10);
@@ -508,8 +588,7 @@ mod tests {
     fn a_missing_device_is_shown_as_not_connected_not_as_a_raw_path() {
         let mut h = harness();
         let value = "/dev/video9".to_string();
-        app(&mut h).dialog =
-            Some(SettingsDialog { video: vec![], audio: vec![], value: Settings { video: value, ..Settings::default() } });
+        app(&mut h).dialog = Some(SettingsDialog::with(vec![], vec![], Settings { video: value, ..Settings::default() }));
         h.run_steps(10);
         // a combo box exposes its current text as its value
         let values: Vec<String> = h
@@ -520,7 +599,7 @@ mod tests {
     }
 
     fn open_dialog(h: &mut Harness<'static, Option<App>>, value: Settings) {
-        app(h).dialog = Some(SettingsDialog { video: vec![], audio: vec![], value });
+        app(h).dialog = Some(SettingsDialog::with(vec![], vec![], value));
         h.run_steps(10);
     }
 
@@ -575,6 +654,34 @@ mod tests {
         let mut h = harness();
         // garbage in the custom box does not matter when a built-in profile is chosen
         open_dialog(&mut h, Settings { quality: "low".into(), custom_args: "garbage \"".into(), ..Settings::default() });
+        assert!(!h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn the_end_of_the_tape_and_the_hooks_are_set_in_the_dialog() {
+        let mut h = harness();
+        open_dialog(&mut h, Settings::default());
+        for b in ["Stop and save", "Only notify", "Off", "Send a test"] {
+            assert!(button(&h, b), "there should be a {b} button");
+        }
+        assert!(h.query_by_label("No picture for").is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Off").click();
+        h.run_steps(10);
+        assert_eq!(app(&mut h).dialog.as_ref().unwrap().value.tape_end, "off");
+        assert!(h.query_by_label("No picture for").is_none(), "no time to set when it is off");
+
+        // a command with an unclosed quote and a URL that is not one cannot be saved
+        app(&mut h).dialog.as_mut().unwrap().value.hook_command = "sh -c 'oops".into();
+        h.run_steps(10);
+        assert!(h.query_by_label("This command cannot be read: check the quotes.").is_some());
+        assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").accesskit_node().is_disabled());
+        app(&mut h).dialog.as_mut().unwrap().value.hook_command = "/usr/bin/true".into();
+        app(&mut h).dialog.as_mut().unwrap().value.hook_url = "ntfy.lan/vhs".into();
+        h.run_steps(10);
+        assert!(h.query_by_label("The URL must start with http:// or https://").is_some());
+        assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").accesskit_node().is_disabled());
+        app(&mut h).dialog.as_mut().unwrap().value.hook_url = "http://ntfy.lan/vhs".into();
+        h.run_steps(10);
         assert!(!h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").accesskit_node().is_disabled());
     }
 }

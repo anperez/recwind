@@ -37,15 +37,33 @@ fn run_ffmpeg(args: &[&std::ffi::OsStr]) -> Result<(), String> {
 
 /// Join `segments` into `final_path` and delete them. A single segment is just renamed (it already has
 /// its tags, which ffmpeg wrote while recording); a joined file gets them here.
-pub fn finalize(segments: &[PathBuf], final_path: &Path, tags: &Tags) -> Finalized {
+///
+/// With `keep`, only the first `keep` seconds are kept (used to drop the blue screen after a tape ended).
+/// The cut is made without re-encoding, so it lands on a frame boundary just after that time.
+pub fn finalize(segments: &[PathBuf], final_path: &Path, tags: &Tags, keep: Option<f64>) -> Finalized {
     let parts: Vec<&PathBuf> = segments.iter().filter(|s| std::fs::metadata(s).map(|m| m.len() > 0).unwrap_or(false)).collect();
+    let keep_args: Vec<String> = keep.map(|k| vec!["-t".to_string(), format!("{:.3}", k.max(0.1))]).unwrap_or_default();
     match parts.len() {
         0 => return Finalized::NothingRecorded,
-        1 => {
+        1 if keep.is_none() => {
             return match std::fs::rename(parts[0], final_path) {
                 Ok(()) => Finalized::Saved,
                 Err(e) => Finalized::Failed(trf("Error saving: {err}", &[("err", e.to_string())])),
             }
+        }
+        1 => {
+            // copied up to `keep` (ffmpeg carries the tags over); the segment stays if that fails
+            let mut args: Vec<&std::ffi::OsStr> = vec!["-i".as_ref(), parts[0].as_os_str(), "-map".as_ref(), "0".as_ref()];
+            args.extend([std::ffi::OsStr::new("-c"), std::ffi::OsStr::new("copy")]);
+            args.extend(keep_args.iter().map(std::ffi::OsStr::new));
+            args.push(final_path.as_os_str());
+            return match run_ffmpeg(&args) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(parts[0]);
+                    Finalized::Saved
+                }
+                Err(e) => Finalized::Failed(trf("Error saving: {err}", &[("err", e)])),
+            };
         }
         _ => {}
     }
@@ -90,6 +108,7 @@ pub fn finalize(segments: &[PathBuf], final_path: &Path, tags: &Tags) -> Finaliz
         vec!["-f".as_ref(), "concat".as_ref(), "-safe".as_ref(), "0".as_ref(), "-i".as_ref(), list.as_os_str()];
     args.extend([std::ffi::OsStr::new("-c"), std::ffi::OsStr::new("copy")]);
     args.extend(tag_args.iter().map(std::ffi::OsStr::new));
+    args.extend(keep_args.iter().map(std::ffi::OsStr::new));
     args.push(final_path.as_os_str());
     let result = run_ffmpeg(&args);
     let _ = std::fs::remove_file(&list);
@@ -116,7 +135,7 @@ mod tests {
     #[test]
     fn nothing_recorded() {
         assert!(matches!(
-            finalize(&[PathBuf::from("/nonexistent/x.part1.mp4")], Path::new("/tmp/x.mp4"), &Tags::default()),
+            finalize(&[PathBuf::from("/nonexistent/x.part1.mp4")], Path::new("/tmp/x.mp4"), &Tags::default(), None),
             Finalized::NothingRecorded
         ));
     }
@@ -130,7 +149,7 @@ mod tests {
         let fin = d.join("tape.mp4");
         let seg = segment_path(&fin, 1);
         synth(&seg, 4);
-        assert!(matches!(finalize(std::slice::from_ref(&seg), &fin, &Tags::default()), Finalized::Saved));
+        assert!(matches!(finalize(std::slice::from_ref(&seg), &fin, &Tags::default(), None), Finalized::Saved));
         assert!(fin.exists() && !seg.exists());
         let _ = std::fs::remove_dir_all(d);
     }
@@ -143,7 +162,7 @@ mod tests {
         let (s1, s2) = (segment_path(&fin, 1), segment_path(&fin, 2));
         synth(&s1, 6);
         synth(&s2, 6);
-        assert!(matches!(finalize(&[s1.clone(), s2.clone()], &fin, &Tags::default()), Finalized::Saved));
+        assert!(matches!(finalize(&[s1.clone(), s2.clone()], &fin, &Tags::default(), None), Finalized::Saved));
         assert!(fin.exists());
         assert!(!s1.exists() && !s2.exists(), "segments should be deleted");
         // the join must not leave a hole in the audio (the 0.08 s margin and the AAC frames cost ~0.1 s)
@@ -164,9 +183,39 @@ mod tests {
         synth(&s1, 3);
         synth(&s2, 3);
         let tags = Tags::new(Some("Tape one"), Some("2026-11-21T15:30:00+01:00".into()));
-        assert!(matches!(finalize(&[s1, s2], &fin, &tags), Finalized::Saved));
+        assert!(matches!(finalize(&[s1, s2], &fin, &tags, None), Finalized::Saved));
         assert_eq!(crate::ffmpeg::read_tag(&fin, "title").as_deref(), Some("Tape one"));
         assert_eq!(crate::ffmpeg::read_tag(&fin, "date").as_deref(), Some("2026-11-21T15:30:00+01:00"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn keep_cuts_a_single_segment() {
+        need_ffmpeg!();
+        let d = temp_dir("keep-one");
+        let fin = d.join("tape.mp4");
+        let seg = segment_path(&fin, 1);
+        synth(&seg, 6);
+        assert!(matches!(finalize(std::slice::from_ref(&seg), &fin, &Tags::default(), Some(2.5)), Finalized::Saved));
+        assert!(fin.exists() && !seg.exists());
+        let v = stream_duration(&fin, "v");
+        assert!((v - 2.5).abs() < 0.3, "kept {v} s");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn keep_cuts_joined_segments() {
+        need_ffmpeg!();
+        let d = temp_dir("keep-two");
+        let fin = d.join("tape.mp4");
+        let (s1, s2) = (segment_path(&fin, 1), segment_path(&fin, 2));
+        synth(&s1, 4);
+        synth(&s2, 4);
+        let tags = Tags::new(Some("Tape"), None);
+        assert!(matches!(finalize(&[s1, s2], &fin, &tags, Some(6.0)), Finalized::Saved));
+        let v = stream_duration(&fin, "v");
+        assert!((v - 6.0).abs() < 0.3, "kept {v} s");
+        assert_eq!(crate::ffmpeg::read_tag(&fin, "title").as_deref(), Some("Tape"));
         let _ = std::fs::remove_dir_all(d);
     }
 }
