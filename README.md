@@ -70,7 +70,7 @@ need the Xcode command line tools (`xcode-select --install`), [rustup](https://r
 
 ```sh
 cargo build --release
-packaging/macos/build-app.sh 1.0.3 target/release/recwind     # -> dist/Recwind-1.0.3-macos.dmg
+packaging/macos/build-app.sh 1.1.0 target/release/recwind     # -> dist/Recwind-1.1.0-macos.dmg
 open dist/Recwind.app
 ```
 
@@ -85,7 +85,7 @@ cargo build --release --target x86_64-apple-darwin
 mkdir -p target/universal
 lipo -create -output target/universal/recwind \
   target/aarch64-apple-darwin/release/recwind target/x86_64-apple-darwin/release/recwind
-packaging/macos/build-app.sh 1.0.3 target/universal/recwind
+packaging/macos/build-app.sh 1.1.0 target/universal/recwind
 ```
 
 `rustup target add` only works with a Rust installed by rustup. If `which cargo` points to Homebrew
