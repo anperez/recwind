@@ -1,3 +1,5 @@
+<p align="center"><img src="packaging/icon/recwind-256.png" alt="Recwind icon: a VHS tape with a REC light" width="160"></p>
+
 # Recwind
 
 > **Disclaimer:** this project was vibe-coded with an AI assistant (Claude) to scratch a personal itch:
@@ -10,10 +12,14 @@ A small, focused app to capture video from a USB capture card (digitizing VHS ta
 consoles, any analog or HDMI source). It does one thing well: **capture while you watch, then cut the
 recording into clips and export them.**
 
+![Capture screen while recording: live picture, elapsed time and file size](docs/images/capture.png)
+
 - Live video and audio preview while recording
 - Record / pause / stop, with one clean file as the result, and its size shown live while it grows
 - Quality profiles (High, Medium, Low) from archival to small files, or your own ffmpeg options
+- Stops on its own at the end of the tape, and cuts off the blue screen
 - A QuickTime-style editor: trim, split, delete, rename clips and export them
+- Desktop notifications, and hooks (a command or a URL) to tell other programs
 - English and Spanish interface (follows your system language by default)
 
 Recwind is a single native binary (Rust, [egui](https://github.com/emilk/egui)) around `ffmpeg`, which
@@ -250,6 +256,8 @@ If something goes wrong while joining, the `.partN.mp4` files are kept next to t
 Open the editor from the capture window, with *File > Open for editing…*, or from the command line
 (`recwind video.mp4`). Your original file is never modified.
 
+![Editor: the video, and a timeline with three clips](docs/images/editor.png)
+
 The video starts as one clip covering everything. Work on the timeline at the bottom:
 
 - **Move:** click or drag in the timeline. Playback skips the parts you deleted, so you can preview
@@ -279,7 +287,11 @@ The video starts as one clip covering everything. Work on the timeline at the bo
 ### Export
 
 The export dialog lists your clips with a checkbox and an editable name, so you choose which ones to
-export. Two modes:
+export.
+
+![Export dialog: the list of clips, the mode, the quality and the destination](docs/images/export.png)
+
+Two modes:
 
 - **Join** the selected clips into a single video.
 - **One file per clip**, named after the clip (`Wedding.mp4`). Clips without a name become
@@ -339,7 +351,14 @@ sorted; a test fails if one is missing.
 Settings are stored in `~/.config/recwind/recwind.conf` (the platform's config folder elsewhere).
 
 To see the interface without a display, build with `--features screenshot` and run
-`RECWIND_SCREENSHOT=out.png recwind` inside a headless compositor such as `cage`.
+`RECWIND_SCREENSHOT=out.png recwind` inside a headless compositor such as `cage`. The other variables that
+set up the scene are described in `src/devtools.rs`. The screenshots here show a drawn, synthetic tape.
+
+### Icon
+
+The artwork is `packaging/icon/recwind-source.png`. After changing it, run `packaging/icon/make-icons.sh`
+(needs ImageMagick 7) to regenerate the icons of every platform, and commit them. `build.rs` puts
+`recwind.ico` in the Windows executable; cross-compiling needs `windres`, which comes with mingw-w64.
 
 ## Releases
 

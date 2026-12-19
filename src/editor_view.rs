@@ -759,7 +759,8 @@ impl EditorView {
         let d = self.edit.duration;
         self.edit.split(d * 0.33);
         self.edit.split(d * 0.66);
-        self.edit.rename(0, "Wedding");
+        self.edit.rename(0, "Beach");
+        self.edit.rename(1, "Skiing trip");
         self.tl.selected = 1;
         self.player.seek(d * 0.45);
     }

@@ -15,7 +15,9 @@ install -m755 "$binary" "$stage/recwind"
 strip --strip-unneeded "$stage/recwind" 2>/dev/null || true
 install -m755 "$root/packaging/linux/install.sh" "$stage/install.sh"
 install -m644 "$root/LICENSE" "$stage/LICENSE"
-install -m644 "$root/packaging/app.recwind.Recwind.desktop" "$root/packaging/app.recwind.Recwind.svg" "$stage/"
+install -m644 "$root/packaging/app.recwind.Recwind.desktop" "$stage/"
+mkdir -p "$stage/icons"
+for s in 48 64 128 256 512; do install -m644 "$root/packaging/icon/recwind-$s.png" "$stage/icons/$s.png"; done
 
 if [ -n "$ffdir" ]; then
   mkdir -p "$stage/ffmpeg"

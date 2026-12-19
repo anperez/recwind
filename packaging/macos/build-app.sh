@@ -14,8 +14,8 @@ sed "s/@VERSION@/$version/g" "$root/packaging/macos/Info.plist.in" > "$app/Conte
 # icon: a 1024 px PNG -> .icns
 iconset="$dist/recwind.iconset"; rm -rf "$iconset"; mkdir -p "$iconset"
 for s in 16 32 128 256 512; do
-  sips -z $s $s "$root/packaging/icon-1024.png" --out "$iconset/icon_${s}x${s}.png" >/dev/null
-  sips -z $((s*2)) $((s*2)) "$root/packaging/icon-1024.png" --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
+  sips -z $s $s "$root/packaging/icon/recwind-macos.png" --out "$iconset/icon_${s}x${s}.png" >/dev/null
+  sips -z $((s*2)) $((s*2)) "$root/packaging/icon/recwind-macos.png" --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/recwind.icns"
 

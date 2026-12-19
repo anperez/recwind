@@ -34,5 +34,9 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# Puts the icon in the Windows executable (see build.rs)
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [dev-dependencies]
 egui_kittest = "0.34"
