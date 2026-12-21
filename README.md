@@ -12,7 +12,10 @@ A small, focused app to capture video from a USB capture card (digitizing VHS ta
 consoles, any analog or HDMI source). It does one thing well: **capture while you watch, then cut the
 recording into clips and export them.**
 
-![Capture screen while recording: live picture, elapsed time and file size](docs/images/capture.png)
+<p align="center">
+  <img src="docs/images/capture.png" alt="Capture screen while recording: live picture, elapsed time and file size" width="420">
+  <img src="docs/images/editor.png" alt="Editor: the video, and a timeline with three clips" width="420">
+</p>
 
 - Live video and audio preview while recording
 - Record / pause / stop, with one clean file as the result, and its size shown live while it grows
@@ -256,8 +259,6 @@ If something goes wrong while joining, the `.partN.mp4` files are kept next to t
 Open the editor from the capture window, with *File > Open for editing…*, or from the command line
 (`recwind video.mp4`). Your original file is never modified.
 
-![Editor: the video, and a timeline with three clips](docs/images/editor.png)
-
 The video starts as one clip covering everything. Work on the timeline at the bottom:
 
 - **Move:** click or drag in the timeline. Playback skips the parts you deleted, so you can preview
@@ -289,7 +290,7 @@ The video starts as one clip covering everything. Work on the timeline at the bo
 The export dialog lists your clips with a checkbox and an editable name, so you choose which ones to
 export.
 
-![Export dialog: the list of clips, the mode, the quality and the destination](docs/images/export.png)
+<img src="docs/images/export.png" alt="Export dialog: the list of clips, the mode, the quality and the destination" width="480">
 
 Two modes:
 
