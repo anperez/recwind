@@ -7,7 +7,6 @@ on:
       - "packaging/**"
       - ".forgejo/workflows/ffmpeg-check.yml"
       - ".forgejo/workflows/release.yml"
-      - ".forgejo/workflows/release-windows.yml"
       - "README.md"
       - "docs/**"
       - "CHANGELOG.md"

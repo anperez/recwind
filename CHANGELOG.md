@@ -10,10 +10,10 @@ The notes of each release are taken from here, so a version needs its section be
 - **Flatpak for Linux**, with ffmpeg inside.
 - **Disk image for macOS** (Apple Silicon and Intel). It needs ffmpeg installed: `brew install ffmpeg`.
   The first time, right-click the app and choose **Open**: it is not signed with an Apple Developer ID.
+- **Windows packages** with the new interface.
 
 ### Before you update
 
-- Windows: there are still no packages for the new interface. Stay on 1.1.0 for now.
 - The new interface has not been used with a real capture card yet. Make a short test recording before a long one.
 
 ## 1.2.0 - 2026-12-28

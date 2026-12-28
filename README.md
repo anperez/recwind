@@ -32,7 +32,7 @@ Download it from the [Releases](https://git.i.0xa1.com/0xa1/recwind/releases) pa
 | Linux | `-linux-x86_64-bundled.tar.gz` | Unpack and run `./install.sh`. ffmpeg is inside. |
 | Linux | `-linux-x86_64.tar.gz` | The same, but it uses the `ffmpeg` of your system. |
 | macOS | `.dmg` | Needs `brew install ffmpeg`. Not signed: the first time, right-click the app and choose **Open**. |
-| Windows | `-windows-x86_64-bundled.zip` | Experimental. The latest one is in the [1.1.0 release](https://git.i.0xa1.com/0xa1/recwind/releases/tag/v1.1.0). |
+| Windows | `-windows-x86_64-bundled.zip` | Unzip and run `recwind.exe`. ffmpeg is inside. Not signed: if SmartScreen warns, choose *More info* and *Run anyway*. |
 
 The tarballs need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36).
 

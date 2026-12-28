@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Windows zip (run on Linux; the exe is cross-compiled).
+# Build the Windows zip (run on Linux; the exe comes from the Windows runner).
 #   build-zip.sh <version> <path/to/recwind.exe> [<dir with ffmpeg.exe and ffprobe.exe>]
 # With the third argument ffmpeg is bundled in ./ffmpeg, which is where Recwind looks for it first.
 # Output: dist/recwind-<version>-windows-x86_64[-bundled].zip

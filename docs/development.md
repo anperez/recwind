@@ -106,12 +106,13 @@ runtime and extensions it expects; the building compiles ffmpeg with x264, so it
 
 ## Building on Windows
 
-Since 1.2.0 the interface uses
-[GPUI](https://www.gpui.rs), whose shaders can only be compiled on Windows (with `fxc.exe`, from the Windows
-SDK), so `.forgejo/workflows/release-windows.yml`, which cross-compiles the zips on Linux, needs them compiled beforehand (the
-folder goes in `GPUI_SHADERS_DIR`). Building on Windows itself should work, but nobody has tried it yet:
-install Rust (`rustup`, the MSVC toolchain) and the Visual Studio Build Tools with the C++ workload, then
-`cargo build --release`.
+The pipeline builds the program on Windows for each release, because GPUI compiles its shaders with `fxc.exe`,
+from the Windows SDK. To do it yourself, install Rust (`rustup`, the MSVC toolchain) and the Visual Studio Build
+Tools with the C++ workload, then run `cargo build --release`. Put `ffmpeg.exe` and `ffprobe.exe` in a folder called
+`ffmpeg` next to `recwind.exe`, or in your `PATH`.
+
+If your capture card does not appear, run `ffmpeg -list_devices true -f dshow -i dummy` in a command prompt and
+check the names Windows gives it.
 
 ## Releases
 
@@ -128,7 +129,8 @@ build its packages again. Each job needs a runner with its label:
 - **macOS**: `macos`, a Mac that runs the jobs directly (label `macos:host`), with node and the Xcode command line
   tools. To bundle ffmpeg, set the repository variables `FFMPEG_MACOS_ARM64_URL` and `FFMPEG_MACOS_X86_64_URL` to
   zip files with static `ffmpeg` and `ffprobe` builds that include libx264.
-- **Windows** is not part of it, see [Building on Windows](#building-on-windows).
+- **Windows**: `windows`, a Windows machine that runs the jobs directly (label `windows:host`), with git, node, rustup
+  and the Visual Studio Build Tools.
 - A token with permission to create releases can be stored as the secret `RELEASE_TOKEN`; otherwise the
   job token is used.
 

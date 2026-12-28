@@ -1,12 +1,13 @@
 # Builds the packages and attaches them to a release. Push a tag like v0.1.0 to run it, or run it by hand
 # (Actions > release > Run workflow) giving an existing tag, to build its packages again.
 #
-# Needs three runners, by label:
+# Needs four runners, by label:
 #   ubuntu-latest   the Linux tarballs
 #   flatpak         starts privileged containers (`container.privileged: true` in its config): flatpak-builder
 #                   runs every module inside bubblewrap, which needs user namespaces
 #   macos           runs directly on a Mac (`macos:host`), with node and the Xcode command line tools
-# Windows is not built here: see release-windows.yml.
+#   windows         runs directly on a Windows machine (`windows:host`), with git, node, rustup (MSVC toolchain) and
+#                   the Visual Studio Build Tools with the C++ workload
 name: release
 on:
   push:
@@ -148,3 +149,56 @@ jobs:
         run: packaging/macos/build-app.sh "${TAG#v}" target/universal/recwind ${FFMPEG_DIR:-}
       - name: Publish
         run: packaging/ci/publish-asset.sh dist/*.dmg
+
+  # GPUI compiles its shaders with fxc.exe, from the Windows SDK, so the program cannot be cross-compiled on Linux.
+  # The tests are not run on Windows.
+  windows:
+    needs: release
+    runs-on: windows
+    env:
+      # no need to install the Visual C++ runtime on the user's machine
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Tools
+        run: |
+          rustup show
+          cargo --version
+      - name: Build
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v3
+        with:
+          name: recwind-exe
+          path: target/x86_64-pc-windows-msvc/release/recwind.exe
+          if-no-files-found: error
+
+  # The zips are made on Linux, with the same scripts as the other packages
+  windows-package:
+    needs: windows
+    runs-on: ubuntu-latest
+    container:
+      image: docker.gitea.com/runner-images:ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v3
+        with:
+          name: recwind-exe
+          path: exe
+      - name: System packages
+        run: |
+          SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+          $SUDO apt-get update -qq
+          $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            curl ca-certificates unzip zip python3
+      - name: ffmpeg to bundle (GPL build with DirectShow and x264)
+        run: packaging/ci/fetch-ffmpeg-windows.sh /tmp/ffmpeg
+      - name: Zips
+        run: |
+          packaging/windows/build-zip.sh "${TAG#v}" exe/recwind.exe
+          packaging/windows/build-zip.sh "${TAG#v}" exe/recwind.exe /tmp/ffmpeg/bin
+      - name: Publish
+        run: packaging/ci/publish-asset.sh dist/*.zip
