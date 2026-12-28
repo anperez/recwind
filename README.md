@@ -24,7 +24,7 @@ capture while you watch, then cut the recording into clips and export them.</p>
 
 ## Install
 
-Download it from the [Releases](https://git.i.0xa1.com/0xa1/recwind/releases) page:
+Download it from the [Releases](https://github.com/anperez/recwind/releases) page:
 
 | System | File | Notes |
 |---|---|---|
