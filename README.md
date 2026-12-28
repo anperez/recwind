@@ -169,7 +169,8 @@ What changes when you use it:
 - The dialogs to open and save files are the ones GPUI opens, which cannot filter by type of file.
 - If you close the window while recording, the question also shows on the Editor tab.
 
-Only the macOS build has been run, and never with a real capture card. The packages (Flatpak, tarballs, Windows
+Only the macOS build has been run on a desktop, and never with a real capture card. On Linux it builds and passes
+the tests in CI, but nobody has opened its window there yet. Windows has not been tried. The packages (Flatpak, tarballs, Windows
 zips, macOS app) have not been built from this branch.
 
 ## Capturing
