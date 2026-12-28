@@ -4,6 +4,7 @@
 //! `RECWIND_SCREENSHOT_FRAMES=n` takes it after `n` frames (at 60 per second) instead, for things that
 //! load slowly (thumbnails).
 //! `RECWIND_DEMO=1` also sets up a small editing session first, so the editor looks populated.
+//! `RECWIND_PICTURE=in.png` shows this picture on the capture screen, as if it came from the card.
 //! `RECWIND_DIALOG=name` shows something first: see `App::dev_show` for the names.
 
 use crate::app::{App, Cx};
@@ -21,6 +22,9 @@ pub fn start(window: &Window, cx: &mut Cx) {
         cx.background_executor().timer(total - settle).await;
         if demo {
             let _ = app.update(cx, |app: &mut App, cx| app.dev_show("demo", cx));
+        }
+        if let Some(picture) = std::env::var("RECWIND_PICTURE").ok().and_then(|p| image::open(p).ok()) {
+            let _ = app.update(cx, |app: &mut App, cx| app.dev_picture(&picture.into_rgb8(), cx));
         }
         if let Some(name) = dialog {
             let _ = app.update(cx, |app: &mut App, cx| app.dev_show(&name, cx));

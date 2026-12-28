@@ -974,6 +974,14 @@ impl Render for App {
 
 #[cfg(feature = "screenshot")]
 impl App {
+    /// Dev only: show a picture as if it came from the capture card.
+    pub fn dev_picture(&mut self, picture: &image::RgbImage, cx: &mut Cx) {
+        let (width, height) = picture.dimensions();
+        self.preview
+            .set(&crate::capture::Frame { width: width as usize, height: height as usize, rgb: picture.as_raw().clone() }, cx);
+        cx.notify();
+    }
+
     /// Dev only: put the application in the state called `name` (see `devtools`).
     pub fn dev_show(&mut self, name: &str, cx: &mut Cx) {
         if name != "settings" {

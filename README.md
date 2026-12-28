@@ -2,6 +2,12 @@
 
 # Recwind
 
+> **This is the `gpui` branch, an experiment:** the same application with its interface drawn by
+> [GPUI](https://www.gpui.rs), the framework of the Zed editor, instead of
+> [egui](https://github.com/emilk/egui). Capturing, playback and exporting are the same code as in `main`,
+> which is the version to use and the one the published packages are built from.
+> See [how it compares](#gpui-and-egui) and what has not been tested.
+
 > **Disclaimer:** this project was vibe-coded with an AI assistant (Claude) to scratch a personal itch:
 > digitizing analog video from a USB capture card without fighting with the usual tools. It works for that
 > use, on Linux and with the capture card it was developed with, but it has not been audited or tested
@@ -30,6 +36,9 @@ does all the heavy lifting. Recordings are deinterlaced (`yadif`), encoded as H.
 written as a fragmented MP4 with 1 s fragments, so a power cut loses at most a second.
 
 ## Install
+
+The published packages are built from `main`, so they have the egui interface. To try this branch,
+[build it from source](#build-from-source).
 
 Pick one. All of them need nothing else except where noted.
 
@@ -123,24 +132,51 @@ runtime and extensions it expects; the building compiles ffmpeg with x264, so it
 
 ## Build from source
 
-You need a Rust toolchain ([rustup](https://rustup.rs)), `ffmpeg` and `ffprobe` on your `PATH`, and the
-ALSA development files to link the audio:
+You need a Rust toolchain ([rustup](https://rustup.rs), or `brew install rust`) and `ffmpeg` and `ffprobe` on
+your `PATH`. On macOS that is all, besides the Xcode command line tools: the Metal shaders are compiled when
+the app starts, so the full Xcode is not needed. On Linux you also need the development files of ALSA (audio)
+and of the libraries GPUI uses:
 
 ```sh
-sudo apt install libasound2-dev pkg-config ffmpeg      # Debian / Ubuntu
-sudo dnf install alsa-lib-devel pkgconf ffmpeg         # Fedora (ffmpeg from RPM Fusion)
+# Debian / Ubuntu
+sudo apt install build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev \
+  libx11-xcb-dev libxkbcommon-x11-dev ffmpeg
+```
+
+```sh
+git switch gpui
 cargo run --release                  # capture window
 cargo run --release -- video.mp4     # open a video directly in the editor
 ```
 
-The window system (Wayland, X11) and OpenGL are loaded at run time, so no other development files are
-needed. The release binary is about 12 MB.
+The first build takes a while, as GPUI brings many dependencies. The release binary is about 11 MB on macOS.
+
+### GPUI and egui
+
+Both versions on the same Mac, playing the same 720x576 video in the editor (one short measurement, without
+counting ffmpeg):
+
+| | egui (`main`) | GPUI (this branch) |
+|---|---|---|
+| Memory while playing | 157 MB | 81 MB |
+| CPU while playing | 13% | 19% |
+| Binary | 8.9 MB | 10.6 MB |
+| Building from scratch | 57 s | 107 s |
+
+What changes when you use it:
+
+- The text uses the font of the system.
+- The dialogs to open and save files are the ones GPUI opens, which cannot filter by type of file.
+- If you close the window while recording, the question also shows on the Editor tab.
+
+Only the macOS build has been run, and never with a real capture card. The packages (Flatpak, tarballs, Windows
+zips, macOS app) have not been built from this branch.
 
 ## Capturing
 
 1. **First run:** a settings dialog opens. Choose your capture card as the **video input**, its
    **audio input**, the **video standard** (PAL or NTSC) and the **quality** (see below). This is saved, so
-   you only do it once. It can be changed later in *File > Capture settings…*.
+   you only do it once. It can be changed later with the cog button (`Ctrl+,`).
    Pick the right entry: virtual cameras such as OBS also show up in the video list.
 2. You should see the live picture straight away, and hear the audio unless you muted it with the
    speaker button.
@@ -256,7 +292,7 @@ If something goes wrong while joining, the `.partN.mp4` files are kept next to t
 
 ## Editing and exporting
 
-Open the editor from the capture window, with *File > Open for editing…*, or from the command line
+Open the editor from the capture window, with `Ctrl+O`, or from the command line
 (`recwind video.mp4`). Your original file is never modified.
 
 The video starts as one clip covering everything. Work on the timeline at the bottom:
@@ -311,7 +347,7 @@ on keyframes, and the capture has one only about every 10 seconds, so the cut po
 ## Language
 
 The interface follows the system language (English or Spanish; anything else falls back to English).
-To force one, choose it in *File > Capture settings… > Language*. It applies immediately.
+To force one, choose it in *Capture settings > Language*. It applies immediately.
 
 ## Development
 
@@ -390,7 +426,7 @@ The bundled ffmpeg is a GPL build (x264). Every bundled package carries its lice
 Recwind is free software, licensed under the **GNU General Public License, version 3 or (at your option)
 any later version** (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
 
-- All the Rust dependencies use permissive licenses (MIT, Apache-2.0, BSD, Zlib, ISC, Unicode) or the
+- All the Rust dependencies use permissive licenses (MIT, Apache-2.0, BSD, Zlib, ISC, Unicode, CC0, CDLA) or the
   file-level MPL-2.0, which are compatible with the GPL v3.
 - ffmpeg runs as a separate program and is not linked into Recwind. The bundled builds are GPL
   (`--enable-gpl --enable-libx264`) and keep their own license; their source code is available as described
