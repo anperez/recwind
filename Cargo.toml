@@ -6,27 +6,26 @@ description = "Simple analog video capture with a built-in cut editor"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-eframe = { version = "0.34", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
-egui_extras = { version = "0.34", features = ["svg"] }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+gpui = { version = "0.3", default-features = false, features = ["font-kit", "wayland", "x11", "windows-manifest"] }
+# runtime_shaders: Metal shaders are compiled at start-up, so building needs no Metal toolchain from Xcode
+gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+unicode-segmentation = "1"
+async-channel = "2"
 cpal = "0.16"
 sys-locale = "0.3"
 dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 open = "5"
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
 notify-rust = "4.19.0"
 ureq = "3.5.2"
 
-# Windows: OpenGL from the default driver is 1.1 (VMs, remote desktop, some old drivers) and egui_glow needs 2.0, so
-# Windows renders with wgpu (Direct3D 12, with the software WARP adapter as a fallback) instead.
 [target.'cfg(windows)'.dependencies]
-eframe = { version = "0.34", default-features = false, features = ["wgpu"] }
 windows = { version = "0.62", default-features = false }
 
 [features]
 # Dev only: `RECWIND_SCREENSHOT=out.png recwind` saves a screenshot of the window and exits.
-screenshot = ["dep:image"]
+screenshot = ["gpui/test-support", "gpui_platform/test-support"]
 
 [profile.release]
 opt-level = 3
@@ -39,4 +38,4 @@ strip = true
 winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
-egui_kittest = "0.34"
+gpui = { version = "0.3", features = ["test-support"] }

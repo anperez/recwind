@@ -101,7 +101,7 @@ pub struct MediaInfo {
 fn parse_ratio(s: &str) -> Option<f64> {
     let (a, b) = s.split_once(':').or_else(|| s.split_once('/'))?;
     let (a, b): (f64, f64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
-    (a > 0.0 && b > 0.0).then(|| a / b)
+    (a > 0.0 && b > 0.0).then_some(a / b)
 }
 
 /// Parse the `key=value` output of ffprobe (see `probe`).

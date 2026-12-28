@@ -9,7 +9,6 @@ mod detector;
 mod devices;
 #[cfg(feature = "screenshot")]
 mod devtools;
-mod dialogs;
 mod editlist;
 mod editor_view;
 mod events;
@@ -26,31 +25,57 @@ mod session;
 mod settings;
 #[cfg(test)]
 mod testutil;
+mod text_input;
 mod timeline;
 mod ui;
 
-use eframe::egui;
+use gpui::{px, size, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions};
 use std::path::PathBuf;
+use text_input::secondary;
 
-fn main() -> eframe::Result {
+fn main() {
     // `recwind file.mp4` opens the editor on that file straight away
     let open: Option<PathBuf> = std::env::args().skip(1).find(|a| !a.starts_with('-')).map(PathBuf::from);
-    // macOS shows the window icon in the Dock as it is, so it needs the margin that macOS icons have
-    #[cfg(target_os = "macos")]
-    let icon = include_bytes!("../packaging/icon/recwind-macos.png").as_slice();
-    #[cfg(not(target_os = "macos"))]
-    let icon = include_bytes!("../packaging/icon/recwind-256.png").as_slice();
-    let icon = eframe::icon_data::from_png_bytes(icon).expect("the built-in icon is a valid PNG");
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Recwind")
-            .with_app_id("app.recwind.Recwind")
-            .with_icon(icon)
-            .with_inner_size([960.0, 720.0])
-            .with_min_inner_size([640.0, 480.0]),
-        #[cfg(windows)]
-        renderer: eframe::Renderer::Wgpu,
-        ..Default::default()
-    };
-    eframe::run_native("Recwind", options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, open.clone())))))
+    gpui_platform::application().run(move |cx| {
+        text_input::bind_keys(cx);
+        cx.bind_keys([
+            KeyBinding::new(secondary!("q"), app::Quit, None),
+            KeyBinding::new(secondary!("w"), app::Quit, None),
+            KeyBinding::new(secondary!(","), app::OpenSettings, None),
+        ]);
+        // one window: closing it ends the application, also on macOS
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(960.), px(720.)), cx))),
+            window_min_size: Some(size(px(640.), px(480.))),
+            titlebar: Some(TitlebarOptions { title: Some("Recwind".into()), ..Default::default() }),
+            app_id: Some("app.recwind.Recwind".into()),
+            icon: window_icon(),
+            ..Default::default()
+        };
+        let window = cx.open_window(options, |window, cx| {
+            cx.new(|cx| {
+                #[cfg(feature = "screenshot")]
+                devtools::start(window, cx);
+                app::App::new(open, window, cx)
+            })
+        });
+        cx.spawn(async move |cx| {
+            if let Err(e) = window.await {
+                eprintln!("recwind: cannot open the window: {e:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
+
+/// The icon of the window. Only X11 asks for it: the other systems take it from the package.
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let png = include_bytes!("../packaging/icon/recwind-256.png");
+    image::load_from_memory(png).ok().map(|i| std::sync::Arc::new(i.into_rgba8()))
 }

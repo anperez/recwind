@@ -1,15 +1,11 @@
 //! Own SVG icons (line style, 24x24) that follow the light/dark theme colors.
 //!
-//! The SVG text is generated with the color baked in, and egui_extras renders it. The same icon set
-//! as the Python version.
+//! GPUI uses an SVG as a mask and paints it in the color of the element, so the drawings are plain
+//! black here. The same icon set as the Python version.
 
-use eframe::egui::{self, Color32, Image, Response, Sense, Ui, Vec2};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use gpui::{prelude::*, px, svg, Hsla, Svg};
 
-pub const RED: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
-
-/// The drawing of each icon. `{c}` is replaced by the color; filled shapes use `fill="{c}"`.
+/// The drawing of each icon. `{c}` is where the color goes (always black, see above).
 fn body(name: &str) -> &'static str {
     match name {
         "record" => r#"<circle cx="12" cy="12" r="7" fill="{c}" stroke="none"/>"#,
@@ -50,6 +46,8 @@ fn body(name: &str) -> &'static str {
         "volume-off" => r#"<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>"#,
         "refresh" => r#"<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>"#,
         "camera" => r#"<path d="M23 7l-7 5 7 5z"/><rect x="1" y="5" width="15" height="14" rx="2"/>"#,
+        "check" => r#"<path d="m5 12 5 5 9-10"/>"#,
+        "chevron" => r#"<path d="m6 9 6 6 6-6"/>"#,
         _ => "",
     }
 }
@@ -83,70 +81,17 @@ pub const ALL: [&str; 24] = [
     "refresh",
 ];
 
-pub fn svg(name: &str, color: Color32) -> String {
+fn source(name: &str) -> String {
     let name = if name == "browse" { "folder" } else { name };
-    let hex = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
-    let drawing = body(name).replace("{c}", &hex);
+    let drawing = body(name).replace("{c}", "#000000");
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{hex}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{drawing}</svg>"#
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{drawing}</svg>"##
     )
 }
 
-fn bytes(name: &str, color: Color32) -> Arc<[u8]> {
-    type Cache = Mutex<HashMap<(String, [u8; 3]), Arc<[u8]>>>;
-    static CACHE: OnceLock<Cache> = OnceLock::new();
-    let key = (name.to_string(), [color.r(), color.g(), color.b()]);
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    cache.entry(key).or_insert_with(|| Arc::from(svg(name, color).into_bytes())).clone()
-}
-
-pub fn icon_image(name: &str, color: Color32) -> Image<'static> {
-    let uri = format!("bytes://icon/{name}/{:02x}{:02x}{:02x}.svg", color.r(), color.g(), color.b());
-    Image::from_bytes(uri, bytes(name, color))
-}
-
-/// A flat, icon-only button with a tooltip. `color` overrides the theme color (e.g. red for record).
-pub fn icon_button(ui: &mut Ui, name: &str, size: f32, color: Option<Color32>, enabled: bool, tooltip: &str) -> Response {
-    let pad = 6.0;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size + 2.0 * pad), sense);
-    if ui.is_rect_visible(rect) {
-        let visuals = ui.visuals();
-        if enabled && response.hovered() {
-            let bg = if response.is_pointer_button_down_on() {
-                visuals.widgets.active.bg_fill
-            } else {
-                visuals.widgets.hovered.bg_fill
-            };
-            ui.painter().rect_filled(rect, 6.0, bg);
-        }
-        let base = color.unwrap_or_else(|| visuals.text_color());
-        let c = if enabled { base } else { base.gamma_multiply(0.35) };
-        icon_image(name, c).paint_at(ui, rect.shrink(pad));
-    }
-    // an icon has no text: the tooltip is also its accessible name (screen readers, and the tests)
-    if !tooltip.is_empty() {
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip));
-    }
-    if tooltip.is_empty() {
-        response
-    } else {
-        response.on_hover_text(tooltip)
-    }
-}
-
-/// Like `icon_button`, but shown as pressed when `on`.
-pub fn icon_toggle(ui: &mut Ui, name: &str, size: f32, on: bool, tooltip: &str) -> Response {
-    let r = icon_button(ui, name, size, None, true, tooltip);
-    if on {
-        ui.painter().rect_stroke(
-            r.rect,
-            6.0,
-            egui::Stroke::new(1.0_f32, ui.visuals().widgets.hovered.bg_stroke.color),
-            egui::StrokeKind::Inside,
-        );
-    }
-    r
+/// The icon as a square element of `size` pixels.
+pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
+    svg().data(source(name).as_bytes()).size(px(size)).flex_none().text_color(color)
 }
 
 #[cfg(test)]
@@ -156,15 +101,9 @@ mod tests {
     #[test]
     fn every_icon_has_a_drawing() {
         for n in ALL {
-            let s = svg(n, Color32::WHITE);
+            let s = source(n);
             assert!(s.contains("<svg") && s.len() > 150, "icon {n} is empty");
             assert!(!s.contains("{c}"), "icon {n} has an unresolved color");
         }
-    }
-
-    #[test]
-    fn color_is_baked_in() {
-        let s = svg("play", Color32::from_rgb(1, 2, 3));
-        assert!(s.contains("#010203"));
     }
 }

@@ -25,7 +25,7 @@ recording into clips and export them.**
 - Desktop notifications, and hooks (a command or a URL) to tell other programs
 - English and Spanish interface (follows your system language by default)
 
-Recwind is a single native binary (Rust, [egui](https://github.com/emilk/egui)) around `ffmpeg`, which
+Recwind is a single native binary (Rust, [GPUI](https://www.gpui.rs)) around `ffmpeg`, which
 does all the heavy lifting. Recordings are deinterlaced (`yadif`), encoded as H.264 (`libx264`) and AAC, and
 written as a fragmented MP4 with 1 s fragments, so a power cut loses at most a second.
 
@@ -323,7 +323,7 @@ cargo test real_device -- --ignored --nocapture   # needs the capture card and n
 ```
 
 The end-to-end tests drive the real widgets with synthetic mouse and keyboard events
-([egui_kittest](https://crates.io/crates/egui_kittest)) and record from synthetic sources, so they need no
+(GPUI's own test support) and record from synthetic sources, so they need no
 capture card or display. They skip themselves if ffmpeg is not installed.
 
 | Module | Role |
@@ -343,6 +343,7 @@ capture card or display. They skip themselves if ffmpeg is not installed.
 | `src/ffmpeg.rs` | Finding ffmpeg (a bundled copy first) and reading media information |
 | `src/audio.rs` | Audio output |
 | `src/i18n.rs`, `src/i18n_es.rs` | Translations (strings in code are English) |
+| `src/ui.rs`, `src/text_input.rs` | Shared widgets, colours and the text box |
 | `src/icons.rs` | Built-in SVG icons that follow the light/dark theme |
 
 Code, comments and commit messages are in English. To add a translatable string, wrap it in `tr("...")`

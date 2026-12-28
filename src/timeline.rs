@@ -1,17 +1,35 @@
 //! QuickTime-style timeline: thumbnail strip, clips with trim handles, playhead and zoom.
+//!
+//! `TimelineState` holds what the mouse does, without any drawing, and `Drawing` paints it.
 
 use crate::editlist::EditList;
-use crate::i18n::{tr, trf};
+use crate::i18n::trf;
 use crate::player::THUMB_H;
-use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
+use crate::ui::{clipped, shade};
+use gpui::{
+    canvas, fill, point, prelude::*, px, quad, rgb, size, App, BorderStyle, Bounds, CursorStyle, DispatchPhase, Entity, Hitbox,
+    HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, RenderImage,
+    ScrollDelta, ScrollEvent, ShapedLine, SharedString, TextAlign, TextRun, Window,
 };
+use std::sync::Arc;
 
 pub const N_THUMBS: usize = 32;
 const RULER_H: f32 = 22.0;
 const STRIP_H: f32 = THUMB_H as f32;
-const HANDLE: f32 = 7.0;
-const YELLOW: Color32 = Color32::from_rgb(0xf5, 0xc5, 0x18);
+pub const HEIGHT: f32 = RULER_H + STRIP_H + 10.0;
+/// Where the strip starts, from the top of the timeline.
+pub const STRIP_TOP: f32 = RULER_H;
+pub const HANDLE: f32 = 7.0;
+/// Points of trackpad scrolling that count as one notch of a mouse wheel.
+const NOTCH: f32 = 40.0;
+
+fn yellow() -> Hsla {
+    rgb(0xf5c518).into()
+}
+
+fn gray(v: u8) -> Hsla {
+    gpui::opaque_grey(v as f32 / 255.0, 1.0)
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Drag {
@@ -23,7 +41,38 @@ enum Drag {
 pub struct Renaming {
     pub index: usize,
     pub text: String,
-    first_frame: bool,
+}
+
+/// Which part of the video is on screen, and where: converts between seconds and window coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct Geo {
+    pub rect: Bounds<Pixels>,
+    view_start: f64,
+    span: f64,
+}
+
+impl Geo {
+    pub fn t2x(&self, t: f64) -> f32 {
+        f32::from(self.rect.left()) + ((t - self.view_start) / self.span) as f32 * self.width()
+    }
+
+    fn x2t(&self, x: f32) -> f64 {
+        self.view_start + ((x - f32::from(self.rect.left())) / self.width().max(1.0)) as f64 * self.span
+    }
+
+    fn width(&self) -> f32 {
+        self.rect.size.width.into()
+    }
+
+    fn strip(&self) -> Bounds<Pixels> {
+        Bounds::new(point(self.rect.left(), self.rect.top() + px(RULER_H)), size(self.rect.size.width, px(STRIP_H)))
+    }
+
+    /// A box in the strip, from `x0` to `x1`.
+    fn in_strip(&self, x0: f32, x1: f32) -> Bounds<Pixels> {
+        let s = self.strip();
+        Bounds::from_corners(point(px(x0), s.top()), point(px(x1.max(x0)), s.bottom()))
+    }
 }
 
 pub struct TimelineState {
@@ -31,23 +80,12 @@ pub struct TimelineState {
     pub span: f64,
     pub selected: usize,
     drag: Option<Drag>,
-    pub thumbs: Vec<Option<TextureHandle>>,
+    pub thumbs: Vec<Option<Arc<RenderImage>>>,
     pub renaming: Option<Renaming>,
-}
-
-/// What the user did on the timeline this frame.
-#[derive(Debug)]
-pub struct Output {
-    /// move the playhead / video to this time
-    pub seek: Option<f64>,
-    /// the clips changed (also while dragging an edge)
-    pub edited: bool,
-    /// an edge was released (an undo step was recorded)
-    pub edit_finished: bool,
-    /// a name was confirmed: (clip index, new name)
-    pub renamed: Option<(usize, String)>,
-    /// where the timeline was drawn (used by the tests to aim the mouse)
-    pub rect: Rect,
+    /// where it was last drawn
+    pub rect: Bounds<Pixels>,
+    /// trackpad scrolling that does not add up to a notch yet
+    scrolled: f32,
 }
 
 pub fn clip_label(edit: &EditList, i: usize) -> String {
@@ -71,12 +109,6 @@ pub fn fmt_time(t: f64, centis: bool) -> String {
     }
 }
 
-impl Default for Output {
-    fn default() -> Self {
-        Output { seek: None, edited: false, edit_finished: false, renamed: None, rect: Rect::NOTHING }
-    }
-}
-
 impl TimelineState {
     pub fn new(duration: f64) -> Self {
         TimelineState {
@@ -86,6 +118,8 @@ impl TimelineState {
             drag: None,
             thumbs: (0..N_THUMBS).map(|_| None).collect(),
             renaming: None,
+            rect: Bounds::default(),
+            scrolled: 0.0,
         }
     }
 
@@ -100,7 +134,7 @@ impl TimelineState {
     pub fn start_rename(&mut self, i: usize, edit: &EditList) {
         if i < edit.clips.len() {
             self.selected = i;
-            self.renaming = Some(Renaming { index: i, text: edit.clips[i].name.clone(), first_frame: true });
+            self.renaming = Some(Renaming { index: i, text: edit.clips[i].name.clone() });
         }
     }
 
@@ -117,341 +151,361 @@ impl TimelineState {
             self.set_view(t - 0.1 * self.span, None, duration);
         }
     }
-}
 
-fn stroke(width: f32, color: Color32) -> Stroke {
-    Stroke::new(width, color)
-}
-
-struct Geo {
-    rect: Rect,
-    view_start: f64,
-    span: f64,
-}
-
-impl Geo {
-    fn t2x(&self, t: f64) -> f32 {
-        self.rect.left() + ((t - self.view_start) / self.span) as f32 * self.rect.width()
+    pub fn geo(&self) -> Geo {
+        Geo { rect: self.rect, view_start: self.view_start, span: self.span }
     }
-    fn x2t(&self, x: f32) -> f64 {
-        self.view_start + ((x - self.rect.left()) / self.rect.width().max(1.0)) as f64 * self.span
-    }
-}
-
-/// Draw the timeline and handle the mouse. Returns what happened.
-pub fn show(ui: &mut Ui, st: &mut TimelineState, edit: &mut EditList, playhead: f64, label_color: Color32) -> Output {
-    let mut out = Output::default();
-    let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, RULER_H + STRIP_H + 10.0), Sense::click_and_drag());
-    let duration = edit.duration;
-    if st.selected >= edit.clips.len() {
-        st.selected = edit.clips.len().saturating_sub(1);
-    }
-    out.rect = rect;
-    let geo = Geo { rect, view_start: st.view_start, span: st.span };
-    let strip = Rect::from_min_size(Pos2::new(rect.left(), rect.top() + RULER_H), Vec2::new(rect.width(), STRIP_H));
 
     // ---------------------------------------------------------------- mouse
-    let editing_name = st.renaming.is_some();
-    if resp.hovered() && !editing_name {
-        // one step per wheel notch (events), not the smoothed delta that spreads over many frames
-        let (scroll, shift) = ui.input(|i| {
-            let mut d = Vec2::ZERO;
-            for e in &i.events {
-                if let egui::Event::MouseWheel { delta, .. } = e {
-                    d += *delta;
-                }
-            }
-            (d, i.modifiers.shift)
-        });
-        if scroll.x != 0.0 || (shift && scroll.y != 0.0) {
-            let d = if scroll.x != 0.0 { scroll.x } else { scroll.y };
-            st.set_view(st.view_start - st.span * 0.1 * d.signum() as f64, None, duration);
-        } else if scroll.y != 0.0 {
-            let x = ui.input(|i| i.pointer.hover_pos()).map(|p| p.x).unwrap_or(rect.center().x);
-            let t0 = geo.x2t(x);
-            let span = (st.span * if scroll.y > 0.0 { 0.8 } else { 1.25 }).clamp(2.0_f64.min(duration), duration);
-            let frac = ((x - rect.left()) / rect.width().max(1.0)) as f64;
-            st.set_view(t0 - frac * span, Some(span), duration);
+    /// The edge of the selected clip under `p`, if any.
+    fn edge_at(&self, p: Point<Pixels>, edit: &EditList) -> Option<Drag> {
+        let g = self.geo();
+        if p.y < g.strip().top() {
+            return None;
         }
-    }
-
-    let clamp_t = |t: f64| t.clamp(0.0, duration);
-    let pointer = ui.input(|i| i.pointer.hover_pos());
-    if !editing_name {
-        if ui.input(|i| i.pointer.primary_pressed()) && resp.hovered() {
-            if let Some(p) = pointer {
-                let t = clamp_t(geo.x2t(p.x));
-                let in_strip = p.y >= rect.top() + RULER_H;
-                let sel = edit.clips.get(st.selected).cloned();
-                let near_start = sel.as_ref().map(|c| (p.x - geo.t2x(c.start)).abs() <= HANDLE).unwrap_or(false);
-                let near_end = sel.as_ref().map(|c| (p.x - geo.t2x(c.end)).abs() <= HANDLE).unwrap_or(false);
-                if in_strip && near_start {
-                    st.drag = Some(Drag::Start);
-                    edit.begin_edit();
-                } else if in_strip && near_end {
-                    st.drag = Some(Drag::End);
-                    edit.begin_edit();
-                } else {
-                    if in_strip {
-                        if let Some(i) = edit.clip_index_at(t) {
-                            st.selected = i;
-                        }
-                    }
-                    st.drag = Some(Drag::Head);
-                    out.seek = Some(t);
-                }
-            }
-        }
-        if let (Some(drag), Some(p)) = (st.drag, pointer) {
-            if ui.input(|i| i.pointer.primary_down()) {
-                let t = clamp_t(geo.x2t(p.x));
-                match drag {
-                    Drag::Head => out.seek = Some(t),
-                    Drag::Start => {
-                        out.seek = Some(edit.set_start(st.selected, t));
-                        out.edited = true;
-                    }
-                    Drag::End => {
-                        out.seek = Some(edit.set_end(st.selected, t));
-                        out.edited = true;
-                    }
-                }
-            }
-        }
-        if ui.input(|i| i.pointer.primary_released()) {
-            if matches!(st.drag, Some(Drag::Start | Drag::End)) && edit.end_edit() {
-                out.edit_finished = true;
-            }
-            st.drag = None;
-        }
-        if resp.double_clicked() {
-            if let Some(p) = pointer {
-                if p.y >= rect.top() + RULER_H {
-                    if let Some(i) = edit.clip_index_at(clamp_t(geo.x2t(p.x))) {
-                        st.start_rename(i, edit);
-                    }
-                }
-            }
-        }
-        // resize cursor near the edges of the selected clip
-        if let (Some(p), Some(c)) = (pointer, edit.clips.get(st.selected)) {
-            if resp.hovered()
-                && p.y >= rect.top() + RULER_H
-                && ((p.x - geo.t2x(c.start)).abs() <= HANDLE || (p.x - geo.t2x(c.end)).abs() <= HANDLE)
-            {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- painting
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(0x1b, 0x1b, 0x1b));
-    paint_ruler(&painter, &geo);
-    painter.rect_filled(strip, 0.0, Color32::from_rgb(0x2a, 0x2a, 0x2a));
-    paint_thumbs(&painter, &geo, strip, st, duration);
-
-    // outside the clips: darkened
-    let shade = Color32::from_black_alpha(185);
-    let mut cursor = 0.0;
-    for c in edit.clips.iter().map(Some).chain(std::iter::once(None)) {
-        let end = c.map(|c| c.start).unwrap_or(duration);
-        if end > cursor {
-            let (x0, x1) = (geo.t2x(cursor).max(rect.left()), geo.t2x(end).min(rect.right()));
-            if x1 > x0 {
-                painter.rect_filled(Rect::from_min_max(Pos2::new(x0, strip.top()), Pos2::new(x1, strip.bottom())), 0.0, shade);
-            }
-        }
-        if let Some(c) = c {
-            cursor = c.end;
-        }
-    }
-
-    // clips
-    for (i, c) in edit.clips.iter().enumerate() {
-        let r = Rect::from_min_max(Pos2::new(geo.t2x(c.start), strip.top()), Pos2::new(geo.t2x(c.end), strip.bottom()));
-        let sel = i == st.selected;
-        painter.rect_stroke(
-            r.shrink(1.0),
-            0.0,
-            stroke(if sel { 3.0 } else { 1.5 }, if sel { YELLOW } else { Color32::from_rgb(0x9a, 0x8a, 0x3a) }),
-            StrokeKind::Inside,
-        );
-        paint_label(&painter, &clip_label(edit, i), !c.name.is_empty(), sel, r, rect, label_color);
-        if sel {
-            for x in [r.left(), r.right() - HANDLE] {
-                painter.rect_filled(Rect::from_min_size(Pos2::new(x, strip.top()), Vec2::new(HANDLE, STRIP_H)), 2.0, YELLOW);
-            }
-            for x in [r.left() + HANDLE / 2.0, r.right() - HANDLE / 2.0] {
-                painter.line_segment(
-                    [Pos2::new(x, strip.top() + 20.0), Pos2::new(x, strip.bottom() - 20.0)],
-                    stroke(1.5, Color32::from_rgb(0x22, 0x22, 0x22)),
-                );
-            }
-        }
-    }
-
-    // playhead
-    let x = geo.t2x(playhead);
-    if x >= rect.left() - 6.0 && x <= rect.right() + 6.0 {
-        let red = Color32::from_rgb(0xff, 0x40, 0x40);
-        painter.line_segment([Pos2::new(x, rect.top() + RULER_H - 4.0), Pos2::new(x, rect.bottom())], stroke(2.0, red));
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                Pos2::new(x - 6.0, rect.top() + RULER_H - 12.0),
-                Pos2::new(x + 6.0, rect.top() + RULER_H - 12.0),
-                Pos2::new(x, rect.top() + RULER_H - 2.0),
-            ],
-            red,
-            Stroke::NONE,
-        ));
-    }
-
-    // ---------------------------------------------------------------- inline rename
-    if let Some(r) = st.renaming.as_mut() {
-        if r.index >= edit.clips.len() {
-            st.renaming = None;
+        let c = edit.clips.get(self.selected)?;
+        let near = |t: f64| (f32::from(p.x) - g.t2x(t)).abs() <= HANDLE;
+        if near(c.start) {
+            Some(Drag::Start)
+        } else if near(c.end) {
+            Some(Drag::End)
         } else {
-            let c = &edit.clips[r.index];
-            let left = (geo.t2x(c.start) + HANDLE + 4.0).clamp(rect.left() + 2.0, (rect.right() - 194.0).max(rect.left() + 2.0));
-            let pos = Pos2::new(left, strip.top() + 4.0);
-            let hint = clip_label(edit, r.index);
-            let id = egui::Id::new("clip-rename");
-            let mut done: Option<bool> = None; // Some(true) = commit, Some(false) = cancel
-            egui::Area::new(id).fixed_pos(pos).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-                let mut te =
-                    egui::TextEdit::singleline(&mut r.text).desired_width(190.0).hint_text(hint).id(id.with("edit")).show(ui);
-                if r.first_frame {
-                    te.response.request_focus();
-                    let len = r.text.chars().count();
-                    te.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                        egui::text::CCursor::new(0),
-                        egui::text::CCursor::new(len),
-                    )));
-                    te.state.store(ui.ctx(), te.response.id);
-                    r.first_frame = false;
-                } else if ui.input(|i| i.key_pressed(Key::Escape)) {
-                    done = Some(false);
-                } else if te.response.lost_focus() {
-                    done = Some(true); // Enter or clicking elsewhere confirm
-                }
-            });
-            if let Some(commit) = done {
-                if commit {
-                    out.renamed = Some((r.index, r.text.clone()));
-                }
-                st.renaming = None;
-            }
+            None
         }
     }
 
-    out
+    fn time_at(&self, p: Point<Pixels>, edit: &EditList) -> f64 {
+        self.geo().x2t(p.x.into()).clamp(0.0, edit.duration)
+    }
+
+    /// The left button went down at `p`. Returns where the video has to move to.
+    pub fn mouse_down(&mut self, p: Point<Pixels>, clicks: usize, edit: &mut EditList) -> Option<f64> {
+        if self.renaming.is_some() {
+            return None;
+        }
+        self.clamp_selection(edit);
+        let t = self.time_at(p, edit);
+        let clip = if p.y >= self.geo().strip().top() { edit.clip_index_at(t) } else { None };
+        if let (2, Some(i)) = (clicks, clip) {
+            self.start_rename(i, edit);
+            return None;
+        }
+        if let Some(edge) = self.edge_at(p, edit) {
+            self.drag = Some(edge);
+            edit.begin_edit();
+            return None;
+        }
+        if let Some(i) = clip {
+            self.selected = i;
+        }
+        self.drag = Some(Drag::Head);
+        Some(t)
+    }
+
+    /// The mouse moved with the button down. Returns where the video has to move to.
+    pub fn mouse_drag(&mut self, p: Point<Pixels>, edit: &mut EditList) -> Option<f64> {
+        let t = self.time_at(p, edit);
+        match self.drag? {
+            Drag::Head => Some(t),
+            Drag::Start => Some(edit.set_start(self.selected, t)),
+            Drag::End => Some(edit.set_end(self.selected, t)),
+        }
+    }
+
+    /// The button was released. True if an edge moved (one undo step was recorded).
+    pub fn mouse_up(&mut self, edit: &mut EditList) -> bool {
+        matches!(self.drag.take(), Some(Drag::Start | Drag::End)) && edit.end_edit()
+    }
+
+    /// The wheel zooms around the pointer; sideways, or with Shift, it moves the view.
+    pub fn wheel(&mut self, p: Point<Pixels>, delta: ScrollDelta, shift: bool, duration: f64) {
+        if self.renaming.is_some() {
+            return;
+        }
+        let (x, y) = match delta {
+            ScrollDelta::Lines(d) => (d.x * NOTCH, d.y * NOTCH),
+            ScrollDelta::Pixels(d) => (d.x.into(), d.y.into()),
+        };
+        let sideways = shift || x.abs() > y.abs();
+        let d = if x.abs() > y.abs() { x } else { y };
+        if sideways {
+            self.set_view(self.view_start - self.span * 0.1 * (d / NOTCH) as f64, None, duration);
+            return;
+        }
+        // Zoom in proportion, so a trackpad (many small steps) is as fast as a wheel (few big ones).
+        self.scrolled += d;
+        if self.scrolled.abs() < 1.0 {
+            return;
+        }
+        let notches = (std::mem::take(&mut self.scrolled) / NOTCH).clamp(-3.0, 3.0) as f64;
+        let g = self.geo();
+        let t0 = g.x2t(p.x.into());
+        let span = (self.span * 0.8_f64.powf(notches)).clamp(2.0_f64.min(duration), duration);
+        let frac = ((f32::from(p.x) - f32::from(g.rect.left())) / g.width().max(1.0)) as f64;
+        self.set_view(t0 - frac * span, Some(span), duration);
+    }
+
+    /// The scrollbar: where its thumb starts and how wide it is, as fractions of the bar.
+    pub fn thumb(&self, duration: f64) -> Option<(f32, f32)> {
+        if self.span >= duration - 0.01 {
+            return None;
+        }
+        Some(((self.view_start / duration) as f32, (self.span / duration) as f32))
+    }
+
+    /// Centre the view on this fraction (0..=1) of the video.
+    pub fn center_on(&mut self, fraction: f32, duration: f64) {
+        self.set_view(fraction as f64 * duration - self.span / 2.0, None, duration);
+    }
 }
 
-fn paint_ruler(p: &egui::Painter, g: &Geo) {
+// -------------------------------------------------------------------------------------------- drawing
+
+struct ClipBox {
+    start: f64,
+    end: f64,
+    label: String,
+    named: bool,
+}
+
+/// Everything needed to paint one frame of the timeline.
+struct Drawing {
+    clips: Vec<ClipBox>,
+    selected: usize,
+    thumbs: Vec<Option<Arc<RenderImage>>>,
+    duration: f64,
+    playhead: f64,
+}
+
+/// Something that has a timeline and can be told what the mouse did on it.
+pub trait Host: 'static + Sized {
+    fn timeline(&mut self) -> Option<(&mut TimelineState, &mut EditList)>;
+    fn seek_to(&mut self, t: f64, cx: &mut gpui::Context<Self>);
+}
+
+/// The timeline as an element. The mouse is followed in the whole window while dragging.
+pub fn element<H: Host>(host: Entity<H>, st: &TimelineState, edit: &EditList, playhead: f64) -> impl IntoElement {
+    let drawing = Drawing {
+        clips: edit
+            .clips
+            .iter()
+            .enumerate()
+            .map(|(i, c)| ClipBox { start: c.start, end: c.end, label: clip_label(edit, i), named: !c.name.is_empty() })
+            .collect(),
+        selected: st.selected,
+        thumbs: st.thumbs.clone(),
+        duration: edit.duration,
+        playhead,
+    };
+    let (view_start, span) = (st.view_start, st.span);
+    let measured = host.clone();
+    canvas(
+        move |bounds, window, cx| {
+            measured.update(cx, |h, _| {
+                if let Some((st, _)) = h.timeline() {
+                    st.rect = bounds;
+                }
+            });
+            window.insert_hitbox(bounds, HitboxBehavior::Normal)
+        },
+        move |bounds, hitbox: Hitbox, window, cx| {
+            drawing.paint(&Geo { rect: bounds, view_start, span }, window, cx);
+            let over_edge = host.update(cx, |h, _| {
+                h.timeline().is_some_and(|(st, edit)| match st.drag {
+                    Some(d) => d != Drag::Head,
+                    None => st.edge_at(window.mouse_position(), edit).is_some(),
+                })
+            });
+            if over_edge {
+                window.set_cursor_style(CursorStyle::ResizeLeftRight, &hitbox);
+            }
+            listen(host, hitbox, window);
+        },
+    )
+    .w_full()
+    .h(px(HEIGHT))
+}
+
+fn listen<H: Host>(host: Entity<H>, hitbox: Hitbox, window: &mut Window) {
+    let (h, hit) = (host.clone(), hitbox.clone());
+    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hit.is_hovered(window) {
+            h.update(cx, |h, cx| {
+                let to = h.timeline().and_then(|(st, edit)| st.mouse_down(e.position, e.click_count, edit));
+                if let Some(t) = to {
+                    h.seek_to(t, cx);
+                }
+                cx.notify();
+            });
+        }
+    });
+    let (h, hit) = (host.clone(), hitbox.clone());
+    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        let hovered = hit.is_hovered(window);
+        h.update(cx, |h, cx| {
+            let to = h.timeline().and_then(|(st, edit)| if e.dragging() { st.mouse_drag(e.position, edit) } else { None });
+            if let Some(t) = to {
+                h.seek_to(t, cx);
+            }
+            if to.is_some() || hovered {
+                cx.notify(); // the cursor changes over the edges
+            }
+        });
+    });
+    let h = host.clone();
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+        if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+            h.update(cx, |h, cx| {
+                if let Some((st, edit)) = h.timeline() {
+                    if st.drag.is_some() {
+                        st.mouse_up(edit);
+                        cx.notify();
+                    }
+                }
+            });
+        }
+    });
+    window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+            host.update(cx, |h, cx| {
+                if let Some((st, edit)) = h.timeline() {
+                    st.wheel(e.position, e.delta, e.modifiers.shift, edit.duration);
+                    cx.notify();
+                }
+            });
+        }
+    });
+}
+
+fn shape(text: impl Into<SharedString>, font_size: f32, color: Hsla, window: &Window) -> ShapedLine {
+    let text = text.into();
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(text, px(font_size), &[run], None)
+}
+
+impl Drawing {
+    fn paint(&self, g: &Geo, window: &mut Window, cx: &mut App) {
+        clipped(g.rect, window, |window| {
+            window.paint_quad(fill(g.rect, gray(0x1b)));
+            paint_ruler(g, window, cx);
+            window.paint_quad(fill(g.strip(), gray(0x2a)));
+            // each layer is painted over the one before it
+            window.paint_layer(|window| self.paint_thumbs(g, window));
+            window.paint_layer(|window| self.paint_shade(g, window));
+            window.paint_layer(|window| self.paint_clips(g, window, cx));
+            window.paint_layer(|window| self.paint_playhead(g, window));
+        });
+    }
+
+    fn paint_thumbs(&self, g: &Geo, window: &mut Window) {
+        let slot = self.duration / N_THUMBS as f64;
+        for (i, image) in self.thumbs.iter().enumerate() {
+            let Some(image) = image else { continue };
+            let dest = g.in_strip(g.t2x(i as f64 * slot), g.t2x((i + 1) as f64 * slot));
+            if !dest.intersects(&g.rect) {
+                continue;
+            }
+            // centered crop if the slot is narrower than the image, to avoid distortion
+            let pixels = image.size(0);
+            let natural = STRIP_H * pixels.width.0 as f32 / pixels.height.0.max(1) as f32;
+            let w = f32::from(dest.size.width);
+            let whole = if w < natural {
+                Bounds::new(point(dest.left() - px((natural - w) / 2.0), dest.top()), size(px(natural), px(STRIP_H)))
+            } else {
+                dest
+            };
+            let _ = window.paint_image(dest, whole, px(0.).into(), image.clone(), 0, false);
+        }
+    }
+
+    /// Outside the clips: darkened.
+    fn paint_shade(&self, g: &Geo, window: &mut Window) {
+        let mut cursor = 0.0;
+        for (start, end) in self.clips.iter().map(|c| (c.start, c.end)).chain([(self.duration, self.duration)]) {
+            if start > cursor {
+                window.paint_quad(fill(g.in_strip(g.t2x(cursor), g.t2x(start)), shade(0.72)));
+            }
+            cursor = end;
+        }
+    }
+
+    fn paint_clips(&self, g: &Geo, window: &mut Window, cx: &mut App) {
+        for (i, c) in self.clips.iter().enumerate() {
+            let r = g.in_strip(g.t2x(c.start), g.t2x(c.end));
+            let sel = i == self.selected;
+            let (width, color) = if sel { (3.0, yellow()) } else { (1.5, rgb(0x9a8a3a).into()) };
+            window.paint_quad(quad(r, px(0.), gpui::transparent_black(), px(width), color, BorderStyle::default()));
+            paint_label(c, sel, r, g.rect, window, cx);
+            if sel {
+                for x in [r.left(), r.right() - px(HANDLE)] {
+                    let handle = Bounds::new(point(x, r.top()), size(px(HANDLE), r.size.height));
+                    window.paint_quad(fill(handle, yellow()).corner_radii(px(2.)));
+                    let grip =
+                        Bounds::new(point(x + px(HANDLE / 2.0 - 0.75), r.top() + px(20.)), size(px(1.5), px(STRIP_H - 40.0)));
+                    window.paint_quad(fill(grip, gray(0x22)));
+                }
+            }
+        }
+    }
+
+    fn paint_playhead(&self, g: &Geo, window: &mut Window) {
+        let x = px(g.t2x(self.playhead));
+        let red = rgb(0xff4040);
+        let top = g.rect.top() + px(RULER_H);
+        window.paint_quad(fill(Bounds::from_corners(point(x - px(1.), top - px(4.)), point(x + px(1.), g.rect.bottom())), red));
+        let mut head = PathBuilder::fill();
+        head.move_to(point(x - px(6.), top - px(12.)));
+        head.line_to(point(x + px(6.), top - px(12.)));
+        head.line_to(point(x, top - px(2.)));
+        head.close();
+        if let Ok(path) = head.build() {
+            window.paint_path(path, red);
+        }
+    }
+}
+
+fn paint_ruler(g: &Geo, window: &mut Window, cx: &mut App) {
     let steps = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0];
-    let want = g.span / (g.rect.width() as f64 / 90.0).max(1.0);
+    let want = g.span / (g.width() as f64 / 90.0).max(1.0);
     let step = steps.iter().copied().find(|s| *s >= want).unwrap_or(7200.0);
     let mut t = (g.view_start / step).floor() * step;
     while t <= g.view_start + g.span {
-        let x = g.t2x(t);
-        p.line_segment(
-            [Pos2::new(x, g.rect.top() + RULER_H - 6.0), Pos2::new(x, g.rect.top() + RULER_H - 1.0)],
-            stroke(1.0, Color32::from_gray(170)),
-        );
-        p.text(
-            Pos2::new(x + 3.0, g.rect.top() + 2.0),
-            Align2::LEFT_TOP,
-            fmt_time(t, false),
-            FontId::proportional(10.0),
-            Color32::from_gray(170),
-        );
+        let x = px(g.t2x(t));
+        window.paint_quad(fill(Bounds::new(point(x, g.rect.top() + px(RULER_H - 6.0)), size(px(1.), px(5.))), gray(170)));
+        let text = shape(fmt_time(t, false), 10.0, gray(170), window);
+        let _ = text.paint(point(x + px(3.), g.rect.top() + px(1.)), px(14.), TextAlign::Left, None, window, cx);
         t += step;
     }
 }
 
-fn paint_thumbs(p: &egui::Painter, g: &Geo, strip: Rect, st: &TimelineState, duration: f64) {
-    let slot = duration / N_THUMBS as f64;
-    for (i, tex) in st.thumbs.iter().enumerate() {
-        let Some(tex) = tex else { continue };
-        let (x0, x1) = (g.t2x(i as f64 * slot), g.t2x((i + 1) as f64 * slot));
-        if x1 < strip.left() || x0 > strip.right() {
-            continue;
-        }
-        let w = x1 - x0;
-        // centered crop if the slot is narrower than the image, to avoid distortion
-        let ratio = tex.size()[0] as f32 / tex.size()[1] as f32;
-        let visible = if w < strip.height() * ratio { w / (strip.height() * ratio) } else { 1.0 };
-        let u0 = (1.0 - visible) / 2.0;
-        let uv = Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u0 + visible, 1.0));
-        let dest = Rect::from_min_max(Pos2::new(x0, strip.top()), Pos2::new(x1, strip.bottom())).intersect(p.clip_rect());
-        // only the visible part of a partly hidden thumbnail
-        if dest.width() > 0.0 {
-            let full = Rect::from_min_max(Pos2::new(x0, strip.top()), Pos2::new(x1, strip.bottom()));
-            let (fu0, fu1) = (
-                uv.left() + (dest.left() - full.left()) / full.width() * uv.width(),
-                uv.left() + (dest.right() - full.left()) / full.width() * uv.width(),
-            );
-            p.image(tex.id(), dest, Rect::from_min_max(Pos2::new(fu0, 0.0), Pos2::new(fu1, 1.0)), Color32::WHITE);
-        }
-    }
-}
-
-fn paint_label(p: &egui::Painter, text: &str, named: bool, selected: bool, clip: Rect, bounds: Rect, _color: Color32) {
-    let (left, right) = (clip.left().max(bounds.left()), clip.right().min(bounds.right()));
-    let room = right - left - 2.0 * (HANDLE + 4.0);
-    if room < 36.0 {
+fn paint_label(c: &ClipBox, selected: bool, clip: Bounds<Pixels>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let left = clip.left().max(bounds.left()) + px(HANDLE + 4.0);
+    let room = clip.right().min(bounds.right()) - left - px(HANDLE + 4.0);
+    if room < px(36.) {
         return;
     }
-    let font = FontId::proportional(12.5);
-    let color = if named || selected { Color32::WHITE } else { Color32::from_gray(0xcf) };
-    // elide to the available width
-    let mut shown = text.to_string();
-    let measure = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), color).size().x;
-    while shown.chars().count() > 1 && measure(&shown) > room - 12.0 {
-        shown.pop();
-        shown = shown.trim_end().to_string();
-        if !shown.ends_with('…') {
-            shown.push('…');
-        }
-        if shown.chars().count() <= 2 {
-            break;
-        }
-        shown.pop();
+    let color = if c.named || selected { gpui::white() } else { gray(0xcf) };
+    // cut short with "…" if it does not fit
+    let mut kept: Vec<char> = c.label.chars().collect();
+    let mut line = shape(c.label.clone(), 12.5, color, window);
+    while line.width() > room - px(12.) && kept.len() > 1 {
+        kept.pop();
+        let short: String = kept.iter().collect();
+        line = shape(format!("{}…", short.trim_end()), 12.5, color, window);
     }
-    let galley = p.layout_no_wrap(shown, font, color);
-    let box_rect = Rect::from_min_size(Pos2::new(left + HANDLE + 4.0, clip.top() + 6.0), galley.size() + Vec2::new(12.0, 4.0));
-    p.rect_filled(box_rect, 4.0, Color32::from_black_alpha(170));
-    p.galley(box_rect.min + Vec2::new(6.0, 2.0), galley, color);
-}
-
-/// A small horizontal scrollbar for the zoomed timeline. Returns the new view start if dragged.
-pub fn scrollbar(ui: &mut Ui, st: &TimelineState, duration: f64) -> Option<f64> {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::click_and_drag());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
-    if st.span >= duration - 0.01 {
-        return None;
-    }
-    let frac = (st.span / duration) as f32;
-    let thumb_w = (rect.width() * frac).max(24.0);
-    let travel = rect.width() - thumb_w;
-    let pos = (st.view_start / (duration - st.span)) as f32 * travel;
-    let thumb = Rect::from_min_size(Pos2::new(rect.left() + pos, rect.top()), Vec2::new(thumb_w, rect.height()));
-    painter.rect_filled(thumb, 4.0, ui.visuals().widgets.inactive.bg_fill.gamma_multiply(2.0));
-    if (resp.dragged() || resp.clicked()) && travel > 0.0 {
-        if let Some(p) = resp.interact_pointer_pos() {
-            let f = ((p.x - rect.left() - thumb_w / 2.0) / travel).clamp(0.0, 1.0) as f64;
-            return Some(f * (duration - st.span));
-        }
-    }
-    None
-}
-
-#[allow(dead_code)]
-fn unused(_: &str) -> &'static str {
-    tr("Clip")
+    let pill = Bounds::new(point(left, clip.top() + px(6.)), size(line.width() + px(12.), px(20.)));
+    window.paint_quad(fill(pill, shade(0.67)).corner_radii(px(4.)));
+    let _ = line.paint(pill.origin + point(px(6.), px(1.)), px(18.), TextAlign::Left, None, window, cx);
 }
 
 #[cfg(test)]
@@ -489,172 +543,97 @@ mod tests {
         assert!(st.view_start > 40.0 && st.view_start <= 50.0);
     }
 
-    // ---- interaction tests: the real widget, driven with synthetic mouse and keyboard events
+    // ---- the mouse, on a timeline 1000 points wide
 
-    use egui_kittest::Harness;
-
-    struct Rig {
-        st: TimelineState,
-        edit: EditList,
-        playhead: f64,
-        last: Output,
-        seeks: Vec<f64>,
-        renamed: Vec<(usize, String)>,
-        finished: usize,
-    }
-
-    fn rig(duration: f64, split_at: &[f64]) -> Harness<'static, Rig> {
+    fn rig(duration: f64, split_at: &[f64]) -> (TimelineState, EditList) {
         let mut edit = EditList::new(duration);
         for t in split_at {
             edit.split(*t);
         }
-        let r = Rig {
-            st: TimelineState::new(duration),
-            edit,
-            playhead: 0.0,
-            last: Output::default(),
-            seeks: vec![],
-            renamed: vec![],
-            finished: 0,
-        };
-        // a short time step: egui only sees two clicks as a double click if they are < 0.3 s apart
-        let mut h = Harness::builder().with_step_dt(0.02).build_ui_state(
-            |ui, r: &mut Rig| {
-                let out = show(ui, &mut r.st, &mut r.edit, r.playhead, Color32::WHITE);
-                if let Some(t) = out.seek {
-                    r.seeks.push(t);
-                    r.playhead = t;
-                }
-                if let Some(n) = out.renamed.clone() {
-                    r.renamed.push(n);
-                }
-                if out.edit_finished {
-                    r.finished += 1;
-                }
-                r.last = out;
-            },
-            r,
-        );
-        h.set_size(Vec2::new(1000.0, 200.0));
-        h.run();
-        h
+        let mut st = TimelineState::new(duration);
+        st.rect = Bounds::new(point(px(10.), px(20.)), size(px(1000.), px(HEIGHT)));
+        (st, edit)
     }
 
-    /// Screen position of time `t` (seconds), in the middle of the strip.
-    fn at(h: &Harness<'static, Rig>, t: f64) -> Pos2 {
-        let r = &h.state().last.rect;
-        let s = &h.state().st;
-        Pos2::new(r.left() + ((t - s.view_start) / s.span) as f32 * r.width(), r.top() + RULER_H + STRIP_H / 2.0)
+    /// Window position of time `t` (seconds), in the middle of the strip.
+    fn at(st: &TimelineState, t: f64) -> Point<Pixels> {
+        point(px(st.geo().t2x(t)), st.rect.top() + px(RULER_H + STRIP_H / 2.0))
     }
-
-    fn press(h: &Harness<'static, Rig>, p: Pos2) {
-        h.event(egui::Event::PointerMoved(p));
-        h.event(egui::Event::PointerButton {
-            pos: p,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        });
-    }
-
-    fn release(h: &Harness<'static, Rig>, p: Pos2) {
-        h.event(egui::Event::PointerButton {
-            pos: p,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        });
-    }
-
-    use eframe::egui::Modifiers;
 
     #[test]
     fn clicking_a_clip_selects_it_and_moves_the_playhead() {
-        let mut h = rig(100.0, &[30.0, 60.0]);
-        let p = at(&h, 45.0);
-        press(&h, p);
-        h.run();
-        release(&h, p);
-        h.run();
-        assert_eq!(h.state().st.selected, 1);
-        let t = *h.state().seeks.last().expect("a seek was requested");
-        assert!((t - 45.0).abs() < 0.6, "seek went to {t}");
+        let (mut st, mut edit) = rig(100.0, &[30.0, 60.0]);
+        let t = st.mouse_down(at(&st, 45.0), 1, &mut edit).expect("a seek was requested");
+        assert_eq!(st.selected, 1);
+        assert!((t - 45.0).abs() < 0.01, "seek went to {t}");
+        // dragging moves the playhead along, also outside the timeline
+        let t = st.mouse_drag(at(&st, 50.0), &mut edit).unwrap();
+        assert!((t - 50.0).abs() < 0.01);
+        assert_eq!(st.mouse_drag(point(px(5000.), px(0.)), &mut edit), Some(100.0));
+        assert!(!st.mouse_up(&mut edit), "moving the playhead is not an edit");
+        assert_eq!(st.mouse_drag(at(&st, 10.0), &mut edit), None, "nothing moves once released");
     }
 
     #[test]
     fn dragging_the_edge_of_the_selected_clip_trims_it_and_records_one_undo_step() {
-        let mut h = rig(100.0, &[30.0, 60.0]);
-        h.state_mut().st.selected = 2; // the last clip, 60..100
-        h.run();
-        let start = at(&h, 60.0);
-        press(&h, start);
-        h.run();
-        let target = at(&h, 75.0);
-        h.event(egui::Event::PointerMoved(Pos2::new((start.x + target.x) / 2.0, start.y)));
-        h.run();
-        h.event(egui::Event::PointerMoved(target));
-        h.run();
-        release(&h, target);
-        h.run();
-        let c = &h.state().edit.clips[2];
-        assert!((c.start - 75.0).abs() < 0.6, "the clip now starts at {}", c.start);
+        let (mut st, mut edit) = rig(100.0, &[30.0, 60.0]);
+        st.selected = 2; // the last clip, 60..100
+        assert_eq!(st.mouse_down(at(&st, 60.0), 1, &mut edit), None);
+        st.mouse_drag(at(&st, 67.0), &mut edit);
+        st.mouse_drag(at(&st, 75.0), &mut edit);
+        assert!(st.mouse_up(&mut edit), "an undo step was recorded");
+        let c = &edit.clips[2];
+        assert!((c.start - 75.0).abs() < 0.01, "the clip now starts at {}", c.start);
         assert_eq!(c.end, 100.0);
-        assert_eq!(h.state().edit.clips[1].end, 60.0, "the neighbour must not move");
-        assert_eq!(h.state().finished, 1, "exactly one undo step");
-        assert!(h.state_mut().edit.undo());
-        assert_eq!(h.state().edit.clips[2].start, 60.0);
+        assert_eq!(edit.clips[1].end, 60.0, "the neighbour must not move");
+        assert!(edit.undo());
+        assert_eq!(edit.clips[2].start, 60.0, "exactly one undo step");
     }
 
     #[test]
-    fn double_click_renames_a_clip_inline() {
-        let mut h = rig(100.0, &[50.0]);
-        let p = at(&h, 75.0);
-        for _ in 0..2 {
-            press(&h, p);
-            h.step();
-            release(&h, p);
-            h.step();
-        }
-        h.run();
-        assert!(h.state().st.renaming.is_some(), "the inline editor should be open");
-        h.event(egui::Event::Text("Beach".into()));
-        h.run();
-        h.key_press(Key::Enter);
-        h.run();
-        assert!(h.state().st.renaming.is_none());
-        assert_eq!(h.state().renamed, [(1, "Beach".to_string())]);
-    }
-
-    #[test]
-    fn escape_cancels_a_rename() {
-        let mut h = rig(100.0, &[50.0]);
-        h.state_mut().st.start_rename(0, &EditList::new(100.0));
-        h.run();
-        h.event(egui::Event::Text("Nope".into()));
-        h.run();
-        h.key_press(Key::Escape);
-        h.run();
-        assert!(h.state().st.renaming.is_none());
-        assert!(h.state().renamed.is_empty());
+    fn double_click_starts_renaming_a_clip() {
+        let (mut st, mut edit) = rig(100.0, &[50.0]);
+        let p = at(&st, 75.0);
+        st.mouse_down(p, 1, &mut edit);
+        st.mouse_up(&mut edit);
+        st.mouse_down(p, 2, &mut edit);
+        assert_eq!(st.renaming.as_ref().map(|r| r.index), Some(1));
+        // on the ruler a double click only moves the playhead
+        st.renaming = None;
+        st.mouse_down(point(p.x, st.rect.top() + px(3.)), 2, &mut edit);
+        assert!(st.renaming.is_none());
     }
 
     #[test]
     fn the_wheel_zooms_around_the_pointer() {
-        let mut h = rig(100.0, &[]);
-        let p = at(&h, 50.0);
-        h.event(egui::Event::PointerMoved(p));
-        h.run();
-        let before = h.state().st.span;
-        h.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Line,
-            delta: Vec2::new(0.0, 1.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: Modifiers::NONE,
-        });
-        h.run_steps(30); // egui animates the scroll, so it keeps asking for repaints
-        let st = &h.state().st;
-        assert!(st.span < before, "zoomed in: {} -> {}", before, st.span);
-        // the time under the pointer stays (roughly) where it was
-        assert!(st.view_start < 50.0 && st.view_start + st.span > 50.0);
+        let (mut st, _) = rig(100.0, &[]);
+        let p = at(&st, 25.0);
+        st.wheel(p, ScrollDelta::Lines(point(0.0, 1.0)), false, 100.0);
+        assert!((st.span - 80.0).abs() < 0.01, "one notch shows 80% of what there was: {}", st.span);
+        assert!((st.geo().x2t(p.x.into()) - 25.0).abs() < 0.01, "the time under the pointer stays where it was");
+        // the same distance on a trackpad, in small steps, zooms the same
+        let (mut pad, _) = rig(100.0, &[]);
+        for _ in 0..20 {
+            pad.wheel(p, ScrollDelta::Pixels(point(px(0.), px(NOTCH / 20.0))), false, 100.0);
+        }
+        assert!((pad.span - st.span).abs() < 0.1, "{} and {}", pad.span, st.span);
+    }
+
+    #[test]
+    fn shift_and_the_wheel_move_the_view() {
+        let (mut st, _) = rig(100.0, &[]);
+        st.set_view(40.0, Some(20.0), 100.0);
+        st.wheel(at(&st, 50.0), ScrollDelta::Lines(point(0.0, -1.0)), true, 100.0);
+        assert_eq!((st.view_start, st.span), (42.0, 20.0));
+    }
+
+    #[test]
+    fn the_scrollbar_only_exists_when_zoomed_in() {
+        let (mut st, _) = rig(100.0, &[]);
+        assert_eq!(st.thumb(100.0), None);
+        st.set_view(40.0, Some(20.0), 100.0);
+        assert_eq!(st.thumb(100.0), Some((0.4, 0.2)));
+        st.center_on(0.9, 100.0);
+        assert!((st.view_start - 80.0).abs() < 1e-4, "it stops at the end: {}", st.view_start);
     }
 }
