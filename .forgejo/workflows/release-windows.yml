@@ -1,10 +1,10 @@
 # Builds the Windows zips and attaches them to an existing release. Run by hand (Actions > release-windows > Run
-# workflow, giving the tag, e.g. v1.0.2). The program is cross-compiled on Linux (target x86_64-pc-windows-gnu,
-# with mingw-w64), so no Windows runner is needed. It is experimental: the Windows capture path (DirectShow) has
-# not been tested on a real machine yet, and the tests are not run (they need ffmpeg for Linux).
+# workflow, giving the tag, e.g. v1.2.1). It is experimental: the Windows capture path (DirectShow) has not been
+# tested on a real machine yet, and the tests are not run on Windows.
 #
-# It does not work since 1.2.0: GPUI compiles its shaders with fxc.exe, which only runs on Windows. To build here,
-# GPUI_SHADERS_DIR has to name a folder with the shaders compiled on Windows (see gpui_renderer_d3d11's build.rs).
+# Needs a runner with the label `windows` that runs directly on a Windows machine (`windows:host`), with git, node,
+# rustup (MSVC toolchain) and the Visual Studio Build Tools with the C++ workload. GPUI compiles its shaders with
+# fxc.exe, from the Windows SDK, so the program cannot be cross-compiled on Linux. The zips are made on Linux.
 name: release-windows
 on:
   workflow_dispatch:
@@ -22,7 +22,29 @@ env:
   TAG: ${{ inputs.tag }}
 
 jobs:
-  windows:
+  build:
+    runs-on: windows
+    env:
+      # no need to install the Visual C++ runtime on the user's machine
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || inputs.tag }}
+      - name: Tools
+        run: |
+          rustup show
+          cargo --version
+      - name: Build
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v3
+        with:
+          name: recwind-exe
+          path: target/x86_64-pc-windows-msvc/release/recwind.exe
+          if-no-files-found: error
+
+  package:
+    needs: build
     runs-on: ubuntu-latest
     container:
       image: docker.gitea.com/runner-images:ubuntu-22.04
@@ -30,22 +52,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || inputs.tag }}
+      - uses: actions/download-artifact@v3
+        with:
+          name: recwind-exe
+          path: exe
       - name: System packages
         run: |
           SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
           $SUDO apt-get update -qq
           $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            gcc-mingw-w64-x86-64 build-essential curl ca-certificates unzip zip python3 git
-      - name: Rust
-        run: packaging/ci/install-rust.sh x86_64-pc-windows-gnu
-      - name: Build
-        run: . "$HOME/.cargo/env" && cargo build --release --target x86_64-pc-windows-gnu
+            curl ca-certificates unzip zip python3
       - name: ffmpeg to bundle (GPL build with DirectShow and x264)
         run: packaging/ci/fetch-ffmpeg-windows.sh /tmp/ffmpeg
       - name: Zips
         run: |
-          exe=target/x86_64-pc-windows-gnu/release/recwind.exe
-          packaging/windows/build-zip.sh "${TAG#v}" "$exe"
-          packaging/windows/build-zip.sh "${TAG#v}" "$exe" /tmp/ffmpeg/bin
+          packaging/windows/build-zip.sh "${TAG#v}" exe/recwind.exe
+          packaging/windows/build-zip.sh "${TAG#v}" exe/recwind.exe /tmp/ffmpeg/bin
       - name: Publish
         run: packaging/ci/publish-asset.sh dist/*.zip
