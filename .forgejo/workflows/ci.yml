@@ -10,6 +10,7 @@ on:
       - ".forgejo/workflows/release-macos.yml"
       - ".forgejo/workflows/release-windows.yml"
       - "README.md"
+      - "CHANGELOG.md"
   pull_request:
 
 jobs:

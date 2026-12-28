@@ -2,6 +2,9 @@
 # workflow, giving the tag, e.g. v1.0.2). The program is cross-compiled on Linux (target x86_64-pc-windows-gnu,
 # with mingw-w64), so no Windows runner is needed. It is experimental: the Windows capture path (DirectShow) has
 # not been tested on a real machine yet, and the tests are not run (they need ffmpeg for Linux).
+#
+# It does not work since 1.2.0: GPUI compiles its shaders with fxc.exe, which only runs on Windows. To build here,
+# GPUI_SHADERS_DIR has to name a folder with the shaders compiled on Windows (see gpui_renderer_d3d11's build.rs).
 name: release-windows
 on:
   workflow_dispatch:

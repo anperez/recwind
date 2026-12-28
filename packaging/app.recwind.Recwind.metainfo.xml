@@ -27,6 +27,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.2.0" date="2026-12-28">
+      <description>
+        <ul>
+          <li>New interface, built with GPUI</li>
+          <li>Set the counter to 0 while recording</li>
+          <li>The Editor tab opens the video just recorded</li>
+          <li>One file per clip exports to the folder of the chosen file</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-11-30"/>
     <release version="1.0.3" date="2026-11-24"/>
     <release version="1.0.2" date="2026-11-23"/>

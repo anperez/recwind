@@ -2,12 +2,6 @@
 
 # Recwind
 
-> **This is the `gpui` branch, an experiment:** the same application with its interface drawn by
-> [GPUI](https://www.gpui.rs), the framework of the Zed editor, instead of
-> [egui](https://github.com/emilk/egui). Capturing, playback and exporting are the same code as in `main`,
-> which is the version to use and the one the published packages are built from.
-> See [how it compares](#gpui-and-egui) and what has not been tested.
-
 > **Disclaimer:** this project was vibe-coded with an AI assistant (Claude) to scratch a personal itch:
 > digitizing analog video from a USB capture card without fighting with the usual tools. It works for that
 > use, on Linux and with the capture card it was developed with, but it has not been audited or tested
@@ -37,9 +31,6 @@ written as a fragmented MP4 with 1 s fragments, so a power cut loses at most a s
 
 ## Install
 
-The published packages are built from `main`, so they have the egui interface. To try this branch,
-[build it from source](#build-from-source).
-
 Pick one. All of them need nothing else except where noted.
 
 | Package | For | What you need |
@@ -48,15 +39,17 @@ Pick one. All of them need nothing else except where noted.
 | **Tarball, bundled** `recwind-<version>-linux-x86_64-bundled.tar.gz` | Linux | Nothing: ffmpeg is inside (about 150 MB). |
 | **Tarball** `recwind-<version>-linux-x86_64.tar.gz` | Linux | `ffmpeg` installed (`apt install ffmpeg`, `dnf install ffmpeg`). About 5 MB. |
 | **Disk image** `Recwind-<version>-macos.dmg` | macOS | Not published yet: [build it yourself](#building-the-macos-app). |
-| **Zip, bundled** `recwind-<version>-windows-x86_64-bundled.zip` | Windows | Nothing: unzip and run `recwind.exe` (ffmpeg is inside). Experimental, see [Windows](#windows). |
-| **Zip** `recwind-<version>-windows-x86_64.zip` | Windows | `ffmpeg.exe` and `ffprobe.exe` in a folder called `ffmpeg` next to `recwind.exe`, or in your `PATH`. |
+| **Zip, bundled** `recwind-<version>-windows-x86_64-bundled.zip` | Windows | Nothing: unzip and run `recwind.exe` (ffmpeg is inside). Experimental, see [Windows](#windows). The latest one is 1.1.0. |
+| **Zip** `recwind-<version>-windows-x86_64.zip` | Windows | `ffmpeg.exe` and `ffprobe.exe` in a folder called `ffmpeg` next to `recwind.exe`, or in your `PATH`. The latest one is 1.1.0. |
 
 The Linux binaries are built on Ubuntu 22.04, so they run on any distribution with glibc 2.35 or newer
-(Ubuntu 22.04+, Debian 12+, Fedora 36+). They need the ALSA library to play audio, which almost every desktop
-has (`libasound2` on Debian and Ubuntu, `alsa-lib` on Fedora).
+(Ubuntu 22.04+, Debian 12+, Fedora 36+). They need the ALSA and `libxkbcommon-x11` libraries, which almost every
+desktop has (`libasound2` and `libxkbcommon-x11-0` on Debian and Ubuntu, `alsa-lib` and `libxkbcommon-x11` on
+Fedora), and a graphics driver with Vulkan or OpenGL.
 
 Get them from the project's Releases page. For a tarball, unpack it and run `./install.sh` to install for
-your user (no root needed), or just run `./recwind` from the folder.
+your user (no root needed), or just run `./recwind` from the folder. [CHANGELOG.md](CHANGELOG.md) says what
+changed in each version.
 
 ### macOS
 
@@ -74,9 +67,12 @@ run `recwind.exe`; nothing is installed. If your capture card does not appear, r
 `ffmpeg -list_devices true -f dshow -i dummy` in a command prompt and check the names Windows gives it.
 Windows SmartScreen may warn about an unsigned program: choose *More info* and then *Run anyway*.
 
-The zips are cross-compiled on Linux (`x86_64-pc-windows-gnu`, mingw-w64) by `release-windows.yml`, which is run
-by hand with the tag of an existing release. To build on Windows itself: install Rust (`rustup`, the MSVC
-toolchain) and the Visual Studio Build Tools with the C++ workload, then `cargo build --release`.
+**1.1.0 is the latest version packaged for Windows.** Since 1.2.0 the interface uses
+[GPUI](https://www.gpui.rs), whose shaders can only be compiled on Windows (with `fxc.exe`, from the Windows
+SDK), so `release-windows.yml`, which cross-compiles the zips on Linux, needs them compiled beforehand (the
+folder goes in `GPUI_SHADERS_DIR`). Building on Windows itself should work, but nobody has tried it yet:
+install Rust (`rustup`, the MSVC toolchain) and the Visual Studio Build Tools with the C++ workload, then
+`cargo build --release`.
 
 ### Building the macOS app
 
@@ -88,7 +84,7 @@ need the Xcode command line tools (`xcode-select --install`), [rustup](https://r
 
 ```sh
 cargo build --release
-packaging/macos/build-app.sh 1.1.0 target/release/recwind     # -> dist/Recwind-1.1.0-macos.dmg
+packaging/macos/build-app.sh 1.2.0 target/release/recwind     # -> dist/Recwind-1.2.0-macos.dmg
 open dist/Recwind.app
 ```
 
@@ -103,7 +99,7 @@ cargo build --release --target x86_64-apple-darwin
 mkdir -p target/universal
 lipo -create -output target/universal/recwind \
   target/aarch64-apple-darwin/release/recwind target/x86_64-apple-darwin/release/recwind
-packaging/macos/build-app.sh 1.1.0 target/universal/recwind
+packaging/macos/build-app.sh 1.2.0 target/universal/recwind
 ```
 
 `rustup target add` only works with a Rust installed by rustup. If `which cargo` points to Homebrew
@@ -144,34 +140,11 @@ sudo apt install build-essential pkg-config libasound2-dev libfontconfig-dev lib
 ```
 
 ```sh
-git switch gpui
 cargo run --release                  # capture window
 cargo run --release -- video.mp4     # open a video directly in the editor
 ```
 
 The first build takes a while, as GPUI brings many dependencies. The release binary is about 11 MB on macOS.
-
-### GPUI and egui
-
-Both versions on the same Mac, playing the same 720x576 video in the editor (one short measurement, without
-counting ffmpeg):
-
-| | egui (`main`) | GPUI (this branch) |
-|---|---|---|
-| Memory while playing | 157 MB | 81 MB |
-| CPU while playing | 13% | 19% |
-| Binary | 8.9 MB | 10.6 MB |
-| Building from scratch | 57 s | 107 s |
-
-What changes when you use it:
-
-- The text uses the font of the system.
-- The dialogs to open and save files are the ones GPUI opens, which cannot filter by type of file.
-- If you close the window while recording, the question also shows on the Editor tab.
-
-Only the macOS build has been run on a desktop, and never with a real capture card. On Linux it builds and passes
-the tests in CI, but nobody has opened its window there yet. Windows has not been tried. The packages (Flatpak, tarballs, Windows
-zips, macOS app) have not been built from this branch.
 
 ## Capturing
 
@@ -192,7 +165,10 @@ zips, macOS app) have not been built from this branch.
    with that name. Temporary recordings have no title, since their name is just a timestamp.
 6. The **maximum duration** box (default 240 min) stops the recording automatically.
 7. When the **tape ends**, the recording stops on its own (see below).
-8. When you stop, the film-strip button opens the recording in the editor.
+8. The button next to the clock sets the **counter to 0**, like the one of a VCR, for instance to time a scene.
+   It does not touch the recording: the total stays on screen, and the maximum duration still counts from the
+   start.
+9. When you stop, the **Editor** tab (or the film-strip button) opens the recording in the editor.
 
 | Key | Action |
 |---|---|
@@ -294,7 +270,8 @@ If something goes wrong while joining, the `.partN.mp4` files are kept next to t
 ## Editing and exporting
 
 Open the editor from the capture window, with `Ctrl+O`, or from the command line
-(`recwind video.mp4`). Your original file is never modified.
+(`recwind video.mp4`). After a recording, the **Editor** tab goes straight to it. Your original file is never
+modified. If you open another video, the cuts you had made in the first one are kept until you quit.
 
 The video starts as one clip covering everything. Work on the timeline at the bottom:
 
@@ -332,7 +309,8 @@ export.
 Two modes:
 
 - **Join** the selected clips into a single video.
-- **One file per clip**, named after the clip (`Wedding.mp4`). Clips without a name become
+- **One file per clip**, named after the clip (`Wedding.mp4`), in the folder you choose (by default the one of
+  the recording, so `/var/tmp` for the temporary ones). Clips without a name become
   `<source>-03.mp4`. Repeated names get a suffix, and characters that are not valid in file names are
   replaced.
 
@@ -402,7 +380,8 @@ The artwork is `packaging/icon/recwind-source.png`. After changing it, run `pack
 ## Releases
 
 Pushing a tag like `v1.0.0` runs `.forgejo/workflows/release.yml`, which builds the packages and
-attaches them to a release on Forgejo. The tag must match the version in `Cargo.toml`.
+attaches them to a release on Forgejo. The tag must match the version in `Cargo.toml`, and
+[CHANGELOG.md](CHANGELOG.md) must have a section for that version: it becomes the notes of the release.
 
 - **Linux** tarballs (with and without ffmpeg) build on a normal `ubuntu-latest` runner. The architecture is
   the runner's: if you have x86_64 and ARM runners, label them so each job runs where you want.
@@ -437,7 +416,11 @@ any later version** (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
 
 ## Known limitations
 
-- Capture is tested on Linux only (see [macOS](#macos)).
+- Capture is tested on Linux only (see [macOS](#macos)), and there are no Windows packages after 1.1.0 (see
+  [Windows](#windows)).
+- On a Linux machine with no graphics card and an old Mesa (seen in Ubuntu 22.04), the window can stay black, as
+  its software Vulkan does not show the picture. Start it with `VK_ICD_FILENAMES=/none recwind` to use OpenGL.
+- The dialogs to open and save files cannot filter by type of file.
 - The preview is 640x480 at 12 fps to keep the interface light. The recording itself is full resolution.
 - There is about a second of delay at the start of each recording or resume while ffmpeg starts.
 - The end of a tape is found from the picture only: a blue, black or frozen screen, or no frames. A VCR that
