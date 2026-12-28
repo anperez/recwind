@@ -4,7 +4,7 @@
 #   fetch-ffmpeg-windows.sh <destination directory>   -> <destination>/bin/ffmpeg.exe, ffprobe.exe, LICENSE.txt
 set -euo pipefail
 dest="${1:?destination directory}"
-url="${FFMPEG_URL:-https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip}"
+url="${FFMPEG_URL:-https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip}"
 mkdir -p "$dest"; cd "$dest"
 echo "== downloading $url"
 curl -fSL --retry 3 --retry-delay 5 -o ff.zip "$url"

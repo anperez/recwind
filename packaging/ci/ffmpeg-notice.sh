@@ -12,13 +12,13 @@ This folder contains ffmpeg and ffprobe, which Recwind runs as separate programs
 
   ${version:-ffmpeg (version unknown)}
 
-They are a build made by the BtbN FFmpeg-Builds project with the options --enable-gpl and
+They are a build made by the FFmpeg-Builds project with the options --enable-gpl and
 --enable-libx264, so they are licensed under the GNU General Public License (see the LICENSE files here).
 The libraries inside keep their own licenses, which are listed in ffmpeg's -L option:  ffmpeg -L
 
 Source code and build scripts:
   FFmpeg:   https://ffmpeg.org/download.html   (the revision is the "g<hash>" in the version above)
-  The build: https://github.com/BtbN/FFmpeg-Builds  (scripts and the exact versions of every library)
+  The build: https://github.com/FFmpeg-Builds/FFmpeg-Builds  (scripts and the exact versions of every library)
 
 You can also write to the person who gave you this package and ask for a copy of the source code;
 or replace these two files with any other ffmpeg and ffprobe: Recwind uses whichever it finds first here.

@@ -13,7 +13,7 @@ case "$arch" in
   *) echo "ERROR: no static ffmpeg build is known for the architecture '$arch'" >&2; exit 1 ;;
 esac
 echo "== this machine: $(uname -m) -> using the $asset build"
-url="${FFMPEG_URL:-https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-$asset-gpl.tar.xz}"
+url="${FFMPEG_URL:-https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-$asset-gpl.tar.xz}"
 
 mkdir -p "$dest"
 cd "$dest"
