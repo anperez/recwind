@@ -1,0 +1,203 @@
+# Builds the packages on GitHub's own runners and publishes them in a release. Push a tag like v0.1.0 to run it, or
+# run it by hand (Actions > release > Run workflow) giving an existing tag, to build its packages again.
+#
+# The release is only published when every package has been built.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (e.g. v1.2.0)"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: The tag must match the version in Cargo.toml
+        run: |
+          version="${TAG#v}"
+          base="${version%%-*}"   # v0.1.0-rc1 is a release candidate of 0.1.0
+          cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [ "$base" != "$cargo_version" ]; then
+            echo "tag $TAG does not match Cargo.toml version $cargo_version" >&2; exit 1
+          fi
+      - name: The changelog must have notes for this version
+        run: packaging/ci/release-notes.sh "$TAG"
+
+  linux:
+    needs: check
+    runs-on: ubuntu-latest
+    # Old on purpose: the binary needs at least the glibc it was linked against (2.35 here)
+    container: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: System packages
+        run: packaging/ci/install-linux-deps.sh
+      - name: Rust
+        run: packaging/ci/install-rust.sh
+      - name: Static ffmpeg to bundle (GPL build with x264 and PulseAudio)
+        run: |
+          packaging/ci/fetch-ffmpeg.sh /tmp/ffmpeg
+          # the tests then run against the same ffmpeg that is shipped
+          echo "/tmp/ffmpeg/bin" >> "$GITHUB_PATH"
+      - name: Test
+        # not with --release: GPUI only keeps the names by which the tests find the widgets in debug builds
+        run: . "$HOME/.cargo/env" && cargo test -- --test-threads=4
+      - name: Build
+        run: . "$HOME/.cargo/env" && cargo build --release --locked
+      - name: The binary must run on machines with an older glibc
+        run: packaging/ci/check-glibc.sh target/release/recwind 2.35
+      - name: Packages
+        run: |
+          packaging/linux/build-tarball.sh "${TAG#v}" target/release/recwind
+          packaging/linux/build-tarball.sh "${TAG#v}" target/release/recwind /tmp/ffmpeg/bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  flatpak:
+    needs: check
+    runs-on: ubuntu-latest
+    # privileged: flatpak-builder runs every module inside bubblewrap, which needs user namespaces
+    container:
+      image: catthehacker/ubuntu:act-24.04
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap flatpak flatpak-builder python3-pip curl
+          pip install --break-system-packages aiohttp tomlkit
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08
+      - name: Cargo sources (so the build needs no network)
+        run: |
+          curl -fsSL -o /tmp/flatpak-cargo-generator.py https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+          python3 /tmp/flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+      - name: Build
+        run: |
+          flatpak-builder --user --disable-rofiles-fuse --force-clean --repo=repo build packaging/flatpak/app.recwind.Recwind.yml
+          mkdir -p dist
+          flatpak build-bundle repo "dist/Recwind-${TAG#v}-$(uname -m).flatpak" app.recwind.Recwind
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-flatpak
+          path: dist/*.flatpak
+          if-no-files-found: error
+
+  macos:
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build a universal binary (Apple Silicon + Intel)
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p target/universal
+          lipo -create -output target/universal/recwind \
+            target/aarch64-apple-darwin/release/recwind target/x86_64-apple-darwin/release/recwind
+      - name: App and disk image
+        run: packaging/macos/build-app.sh "${TAG#v}" target/universal/recwind
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  # GPUI compiles its shaders with fxc.exe, from the Windows SDK, so the program cannot be cross-compiled on Linux.
+  # The tests are not run on Windows.
+  windows:
+    needs: check
+    runs-on: windows-latest
+    env:
+      # no need to install the Visual C++ runtime on the user's machine
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-exe
+          path: target/x86_64-pc-windows-msvc/release/recwind.exe
+          if-no-files-found: error
+
+  # The zips are made on Linux, with the same scripts as the other packages
+  windows-package:
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-exe
+          path: exe
+      - name: ffmpeg to bundle (GPL build with DirectShow and x264)
+        run: packaging/ci/fetch-ffmpeg-windows.sh /tmp/ffmpeg
+      - name: Zips
+        run: |
+          packaging/windows/build-zip.sh "${TAG#v}" exe/recwind.exe
+          packaging/windows/build-zip.sh "${TAG#v}" exe/recwind.exe /tmp/ffmpeg/bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, flatpak, macos, windows-package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: packages
+          merge-multiple: true
+      - name: Publish the release, or replace the packages of an existing one
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" packages/* --clobber
+          else
+            packaging/ci/release-notes.sh "$TAG" > /tmp/notes.md
+            prerelease=(); [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
+            gh release create "$TAG" packages/* --verify-tag --title "$TAG" --notes-file /tmp/notes.md "${prerelease[@]}"
+          fi

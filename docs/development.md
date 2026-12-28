@@ -134,6 +134,11 @@ build its packages again. Each job needs a runner with its label:
 - A token with permission to create releases can be stored as the secret `RELEASE_TOKEN`; otherwise the
   job token is used.
 
+On GitHub, `.github/workflows` does the same with GitHub's own runners: `ci.yml` checks the pushes to `main` and the
+pull requests, and `release.yml` builds the packages of a tag and publishes them once they are all ready. It needs no
+secrets. Forgejo ignores that directory while `.forgejo/workflows` exists. The GitHub repository is a mirror that is
+overwritten on every push, so pull requests are not merged there: their commits are brought to the Forgejo repository.
+
 The bundled ffmpeg is a GPL build (x264). Every bundled package carries its license texts and a note
 (`SOURCE.txt`, made by `packaging/ci/ffmpeg-notice.sh`) saying which build it is and where its source code is.
 
