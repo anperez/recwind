@@ -1,4 +1,4 @@
-<p align="center"><img src="packaging/icon/recwind-256.png" alt="Recwind icon: a VHS tape with a REC light" width="160"></p>
+<p align="center"><img src="packaging/icon/recwind-256.png" alt="Recwind icon: a red REC light and the rewind symbol" width="160"></p>
 
 # Recwind
 

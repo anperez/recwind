@@ -2,6 +2,10 @@
 
 The notes of each release are taken from here, so a version needs its section before it is tagged.
 
+## Unreleased
+
+- New icon: a red REC light and the rewind symbol.
+
 ## 1.2.0 - 2026-12-28
 
 Recwind has a new interface, built with [GPUI](https://www.gpui.rs), the framework of the Zed editor. The
