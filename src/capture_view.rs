@@ -243,6 +243,12 @@ pub fn rec_indicator(state: RecState) -> Option<Hsla> {
     }
 }
 
+/// `00:01:05`
+fn clock_text(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{:02}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60)
+}
+
 /// `1:05`, rounded up so a countdown never shows 0:00 before it is over.
 fn short_clock(d: Duration) -> String {
     let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
@@ -321,8 +327,15 @@ fn recorder_row(app: &mut App, t: &Theme, window: &mut Window, cx: &mut Cx) -> i
     .when(recording, |d| d.border_2().border_color(ui::red()));
     let pause = on_click(cx, |app, _| app.capture.session.pause());
     let stop = on_click(cx, |app, _| app.capture.session.stop());
-    let secs = app.capture.session.elapsed().as_secs();
-    let clock = format!("{:02}:{:02}:{:02}", secs / 3600, secs % 3600 / 60, secs % 60);
+    let session = &app.capture.session;
+    let clock = clock_text(session.counter());
+    let can_reset = !busy && session.counter() >= Duration::from_secs(1);
+    let reset = on_click(cx, |app, _| app.capture.session.reset_counter());
+    // after setting the counter to 0 in the middle of a recording, the limit still counts the whole of it
+    let total = (!idle && session.counter_was_reset()).then(|| {
+        let text = trf("total {time}", &[("time", clock_text(session.elapsed()))]);
+        div().debug_selector(|| "total".into()).text_size(px(13.)).text_color(t.weak).child(text)
+    });
     let minutes = app.capture.max_min.to_string();
     let limit = if idle {
         div().w(px(56.)).child(app.field(FieldId::MaxMinutes, &minutes, "", false, window, cx))
@@ -343,6 +356,8 @@ fn recorder_row(app: &mut App, t: &Theme, window: &mut Window, cx: &mut Cx) -> i
                 .when(recording, |d| d.text_color(ui::red()))
                 .child(clock),
         )
+        .child(ui::icon_button("refresh", 18., None, can_reset, tr("Set the counter to 0"), t, reset))
+        .children(total)
         // "elapsed / limit": it reads as a count towards the maximum
         .child(div().text_size(px(20.)).text_color(t.weak).child("/"))
         .child(

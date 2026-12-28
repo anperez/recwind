@@ -134,6 +134,8 @@ pub struct App {
     pub capture: CaptureView,
     pub preview: Picture,
     pub editor: Option<EditorView>,
+    /// the cuts made in the videos that were open before, to find them again on going back to one
+    edits: HashMap<PathBuf, EditList>,
     tab: Tab,
     dialog: Option<SettingsDialog>,
     status: String,
@@ -212,6 +214,7 @@ impl App {
             audio,
             preview: Picture::default(),
             editor: None,
+            edits: HashMap::new(),
             tab: Tab::Capture,
             dialog: None,
             status: audio_err.map(|e| format!("Audio: {e}")).unwrap_or_default(),
@@ -272,18 +275,43 @@ impl App {
             self.status = tr("Wait for the export to finish or cancel it").to_string();
             return;
         }
-        match EditorView::open(path, self.repaint.clone(), self.audio.as_ref()) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        match EditorView::open(path.clone(), self.repaint.clone(), self.audio.as_ref()) {
             Ok(mut e) => {
                 e.set_settings(&self.settings);
-                if let Some(mut old) = self.editor.replace(e) {
+                if let Some(mut old) = self.editor.take() {
                     old.close(cx);
+                    if old.edit.can_undo() {
+                        self.edits.insert(old.path, old.edit);
+                    }
                 }
+                // cuts made in a file that has been recorded over mean nothing in the new one
+                let new_recording = self.capture.session.unseen.take().is_some_and(|p| p == path);
+                let edit = self.edits.remove(&path).filter(|old| !new_recording && old.duration == e.edit.duration);
+                if let Some(edit) = edit {
+                    e.edit = edit;
+                }
+                self.editor = Some(e);
                 self.tab = Tab::Editor;
                 self.status.clear();
             }
             Err(e) => self.status = e,
         }
         cx.notify();
+    }
+
+    /// The Editor tab: the video just recorded, else the one that was open, else ask for one.
+    fn show_editor(&mut self, cx: &mut Cx) {
+        let exporting = self.editor.as_ref().is_some_and(|e| e.is_busy());
+        let recorded = self.capture.session.unseen.clone().filter(|p| !exporting && p.exists());
+        if let Some(path) = recorded {
+            self.open_editor(path, cx);
+        } else if self.editor.is_some() {
+            self.tab = Tab::Editor;
+            cx.notify();
+        } else {
+            self.choose_video(cx);
+        }
     }
 
     pub fn open_settings(&mut self, cx: &mut Cx) {
@@ -664,6 +692,7 @@ impl App {
     /// The top bar: the two tabs on the left, the settings cog on the right.
     fn top_bar(&self, t: &Theme, cx: &mut Cx) -> impl IntoElement {
         let has_editor = self.editor.is_some();
+        let can_edit = has_editor || self.capture.session.unseen.is_some();
         let idle = self.capture.state() == RecState::Idle;
         // a dot on the Capture tab tells you a recording is running even when you are in the editor
         let badge = capture_view::rec_indicator(self.capture.state());
@@ -672,15 +701,8 @@ impl App {
             cx.notify();
         });
         // With nothing open, the Editor tab is greyed out but still works: it asks for a video.
-        let tip = if has_editor { "" } else { tr("Open a video to edit it (Ctrl+O)") };
-        let to_editor = on_click(cx, |app, cx| {
-            if app.editor.is_some() {
-                app.tab = Tab::Editor;
-                cx.notify();
-            } else {
-                app.choose_video(cx);
-            }
-        });
+        let tip = if can_edit { "" } else { tr("Open a video to edit it (Ctrl+O)") };
+        let to_editor = on_click(cx, |app, cx| app.show_editor(cx));
         let open = has_editor.then(|| {
             let tip = tr("Open a video to edit it (Ctrl+O)");
             ui::icon_button("open", 20., None, true, tip, t, on_click(cx, |app, cx| app.choose_video(cx)))
@@ -694,7 +716,7 @@ impl App {
             .border_b_1()
             .border_color(t.border)
             .child(ui::tab("camera", tr("Capture"), self.tab == Tab::Capture, false, badge, "", t, to_capture))
-            .child(ui::tab("film", tr("Editor"), self.tab == Tab::Editor, !has_editor, None, tip, t, to_editor))
+            .child(ui::tab("film", tr("Editor"), self.tab == Tab::Editor, !can_edit, None, tip, t, to_editor))
             .child(div().flex_1())
             .children(open)
             .child(cog)
@@ -998,6 +1020,7 @@ impl App {
                         "demo" => e.demo_setup(),
                         "progress" => e.demo_progress(),
                         "export" => e.open_export(),
+                        "export-clips" => e.demo_export_clips(),
                         "play" => e.toggle_play(),
                         "rename" => e.start_rename(),
                         _ => {}
@@ -1083,6 +1106,7 @@ pub mod testing {
 mod tests {
     use super::testing::Rig;
     use super::*;
+    use crate::testutil::{need_ffmpeg, synth, temp_dir};
     use crate::text_input::secondary;
     use gpui::TestAppContext;
 
@@ -1109,6 +1133,54 @@ mod tests {
         assert_eq!(r.with(|app, _| app.tab), Tab::Capture, "and stay on Capture until there is something to edit");
         r.click("Capture");
         assert_eq!(r.with(|app, _| app.open_requests), 1);
+    }
+
+    #[gpui::test]
+    fn the_editor_tab_opens_the_video_just_recorded(cx: &mut TestAppContext) {
+        need_ffmpeg!();
+        let d = temp_dir("app-recorded");
+        let (first, second) = (d.join("first.mp4"), d.join("second.mp4"));
+        synth(&first, 4);
+        synth(&second, 6);
+        let recorded = |r: &mut Rig, p: &PathBuf| {
+            r.click("Capture");
+            r.with(|app, _| app.capture.session.unseen = Some(p.clone()));
+            r.click("Editor");
+        };
+        let clips = |r: &mut Rig| r.editor(|e| e.edit.clips.len());
+        let mut r = Rig::new(cx);
+        recorded(&mut r, &first);
+        assert_eq!(r.with(|app, _| (app.tab, app.open_requests)), (Tab::Editor, 0), "straight to the editor");
+        assert_eq!(r.editor(|e| e.path.clone()), first);
+        r.editor(|e| e.edit.split(2.0));
+        // going back and forth does not open it again
+        r.click("Capture");
+        r.click("Editor");
+        assert_eq!(clips(&mut r), 2);
+        // another recording takes its place, and the cuts of the first one are not lost
+        recorded(&mut r, &second);
+        assert_eq!((r.editor(|e| e.path.clone()), clips(&mut r)), (second, 1));
+        r.with(|app, cx| app.open_editor(first.clone(), cx));
+        assert_eq!(clips(&mut r), 2);
+        // unless the file has been recorded over
+        recorded(&mut r, &first);
+        assert_eq!(clips(&mut r), 1);
+        // a recording that is gone is not opened
+        std::fs::remove_file(&first).unwrap();
+        recorded(&mut r, &first);
+        assert_eq!(r.with(|app, _| (app.tab, app.status.clone())), (Tab::Editor, String::new()));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[gpui::test]
+    fn the_counter_goes_back_to_0_while_recording(cx: &mut TestAppContext) {
+        let mut r = Rig::new(cx);
+        r.with(|app, _| app.capture.session.fake_recording(Duration::from_secs(83)));
+        assert!(!r.shows("total"));
+        r.click("Set the counter to 0");
+        assert!(r.with(|app, _| app.capture.session.counter()) < Duration::from_secs(5));
+        assert!(r.with(|app, _| app.capture.session.elapsed()) >= Duration::from_secs(83));
+        assert!(r.shows("total"), "the time of the whole recording stays on screen");
     }
 
     #[gpui::test]

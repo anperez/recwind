@@ -90,11 +90,15 @@ pub struct Session {
     segments: Vec<PathBuf>,
     acc: Duration,
     seg_start: Option<Instant>,
+    /// what the clock said when the user set the counter to 0
+    counter_zero: Duration,
     /// size on disk of the recording so far (all its segments), refreshed twice a second
     pub size_bytes: u64,
     size_polled: Instant,
     /// the last file saved
     pub last_saved: Option<PathBuf>,
+    /// the last file saved, until a video is opened in the editor
+    pub unseen: Option<PathBuf>,
     repaint: Repaint,
     finalizing: Option<Receiver<Finalized>>,
     /// what is being previewed or recorded
@@ -125,9 +129,11 @@ impl Session {
             segments: vec![],
             acc: Duration::ZERO,
             seg_start: None,
+            counter_zero: Duration::ZERO,
             size_bytes: 0,
             size_polled: now,
             last_saved: None,
+            unseen: None,
             repaint,
             finalizing: None,
             cfg: CaptureConfig::default(),
@@ -178,6 +184,7 @@ impl Session {
         self.tags = tags;
         self.segments.clear();
         self.acc = Duration::ZERO;
+        self.counter_zero = Duration::ZERO;
         self.size_bytes = 0;
         self.stop_reason = StopReason::User;
         self.keep = None;
@@ -292,6 +299,7 @@ impl Session {
             Finalized::NothingRecorded => tr("Nothing was recorded").to_string(),
             Finalized::Saved => {
                 self.last_saved = Some(self.final_path.clone());
+                self.unseen = self.last_saved.clone();
                 let seconds = self.acc.as_secs_f64();
                 self.events.push(Event::RecordingSaved {
                     file: self.final_path.clone(),
@@ -325,6 +333,22 @@ impl Session {
     /// Time recorded so far (pauses do not count).
     pub fn elapsed(&self) -> Duration {
         self.elapsed_at(Instant::now())
+    }
+
+    /// What the counter on screen says: the time recorded since it was last set to 0.
+    pub fn counter(&self) -> Duration {
+        self.elapsed().saturating_sub(self.counter_zero)
+    }
+
+    /// Set the counter to 0, like the button of a VCR. Only the counter: the recording goes on as it was,
+    /// and its maximum duration still counts from its start.
+    pub fn reset_counter(&mut self) {
+        self.counter_zero = self.elapsed();
+    }
+
+    /// Whether the counter was set to 0 in the middle of this recording.
+    pub fn counter_was_reset(&self) -> bool {
+        !self.counter_zero.is_zero()
     }
 
     /// Time recorded up to the moment `t` of the current segment.
@@ -415,6 +439,14 @@ impl Session {
             // A tape began to play. This is where a recording could start on its own.
             Signal::Picture => {}
         }
+    }
+
+    /// Tests only: `recorded` already on the clock, and counting.
+    #[cfg(test)]
+    pub fn fake_recording(&mut self, recorded: Duration) {
+        self.acc = recorded;
+        self.seg_start = Some(Instant::now());
+        self.state = RecState::Recording;
     }
 
     /// Dev only: look as if a recording were in progress.
@@ -563,6 +595,23 @@ mod tests {
         assert!(matches!(events.last(), Some(Event::RecordingSaved { reason: StopReason::TimeLimit, .. })), "{events:?}");
         s.shutdown();
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn setting_the_counter_to_0_does_not_touch_the_recording() {
+        let mut s = session(vec![]);
+        s.state = RecState::Paused;
+        s.acc = Duration::from_secs(90);
+        assert_eq!(s.counter(), Duration::from_secs(90));
+        s.reset_counter();
+        assert_eq!(s.counter(), Duration::ZERO);
+        assert_eq!(s.elapsed(), Duration::from_secs(90), "the time recorded, which the limit uses, is the same");
+        s.acc += Duration::from_secs(5);
+        assert_eq!(s.counter(), Duration::from_secs(5));
+        // a new recording starts from 0 again
+        s.state = RecState::Idle;
+        s.start("unused.mp4".into(), Tags::default(), plan(0, TapeEndAction::Off, 60));
+        assert!(!s.counter_was_reset());
     }
 
     #[test]

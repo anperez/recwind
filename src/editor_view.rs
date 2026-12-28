@@ -2,7 +2,7 @@
 
 use crate::app::{on_answer, on_click, App, Cx, FieldId};
 use crate::audio::AudioOut;
-use crate::capture_view::Repaint;
+use crate::capture_view::{temp_dir, Repaint};
 use crate::editlist::EditList;
 use crate::export::{self, ExportHandle, Job};
 use crate::ffmpeg::{probe, MediaInfo};
@@ -37,12 +37,16 @@ pub struct ExportDialog {
     /// name; as soon as it is anything else (typed, picked) it is the user's.
     auto_file: String,
     dir: String,
+    /// The folder proposed for one file per clip. Like `auto_file`: while `dir` still equals it, it follows
+    /// the folder of `file`.
+    auto_dir: String,
     stem: String,
 }
 
 impl ExportDialog {
     fn new(src: &Path, edit: &EditList, quality: Quality, custom: &str) -> Self {
-        let dir = src.parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let dir = src.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(temp_dir);
+        let dir = dir.display().to_string();
         let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let custom_ok = Encoding::from_settings(Quality::Custom, custom).is_ok();
         let rows: Vec<Row> = edit
@@ -59,6 +63,7 @@ impl ExportDialog {
             auto_file: file.clone(),
             file,
             rows,
+            auto_dir: dir.clone(),
             dir,
             stem,
         }
@@ -89,6 +94,16 @@ impl ExportDialog {
 
     fn is_separate(&self) -> bool {
         self.separate && self.rows.len() > 1
+    }
+
+    /// Choose between one video and one file per clip. The destination changes from a file to its folder.
+    fn set_separate(&mut self, separate: bool) {
+        self.separate = separate;
+        let folder = Path::new(self.file.trim()).parent().filter(|p| !p.as_os_str().is_empty());
+        if let (true, true, Some(folder)) = (separate, self.dir == self.auto_dir, folder) {
+            self.auto_dir = folder.display().to_string();
+            self.dir = self.auto_dir.clone();
+        }
     }
 
     /// (clip index, name as typed) of the checked clips.
@@ -728,8 +743,13 @@ fn export_dialog(app: &mut App, t: &Theme, window: &mut Window, cx: &mut Cx) -> 
             .flex_none()
             .gap(px(6.))
             .child(ui::section(tr("Save as")))
-            .child(ui::radio(tr("Join the selected clips into one video"), !separate, t, on_dialog(cx, |d| d.separate = false)))
-            .child(ui::radio(tr("One file per clip, named after the clip"), separate, t, on_dialog(cx, |d| d.separate = true)))
+            .child(ui::radio(
+                tr("Join the selected clips into one video"),
+                !separate,
+                t,
+                on_dialog(cx, |d| d.set_separate(false)),
+            ))
+            .child(ui::radio(tr("One file per clip, named after the clip"), separate, t, on_dialog(cx, |d| d.set_separate(true))))
             .children(files.map(|names| ui::note(trf("Files: {names}", &[("names", names)]), t)))
             .into_any_element()
     });
@@ -801,6 +821,14 @@ impl EditorView {
         self.export = Export::Running(export::ExportHandle::fake(0.42));
     }
 
+    /// Dev only: the export dialog, saving one file per clip.
+    pub fn demo_export_clips(&mut self) {
+        self.open_export();
+        if let Some(d) = self.dialog() {
+            d.set_separate(true);
+        }
+    }
+
     /// Dev only: a small editing session for screenshots.
     pub fn demo_setup(&mut self) {
         let d = self.edit.duration;
@@ -817,7 +845,7 @@ impl EditorView {
 mod tests {
     use super::*;
     use crate::app::testing::Rig;
-    use crate::testutil::{need_ffmpeg, stream_duration, synth, temp_dir};
+    use crate::testutil::{need_ffmpeg, stream_duration, synth, temp_dir}; // hides the one of the captures
     use gpui::TestAppContext;
 
     /// The application with a synthetic video of `seconds` open in the editor.
@@ -961,6 +989,39 @@ mod tests {
         // the names typed in the dialog stay on the clips
         assert_eq!(r.editor(|e| e.edit.clips[0].name.clone()), "Wedding");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[gpui::test]
+    fn one_file_per_clip_asks_for_a_folder_instead_of_a_file(cx: &mut TestAppContext) {
+        need_ffmpeg!();
+        let d = temp_dir("ed-folder");
+        let mut r = rig(cx, &d.join("tape.mp4"), 6);
+        r.editor(|e| e.edit.split(3.0));
+        r.click("Export…");
+        let target = |r: &mut Rig| dialog(r, |d| if d.is_separate() { d.dir.clone() } else { d.file.clone() });
+        let (join, separate) = ("Join the selected clips into one video", "One file per clip, named after the clip");
+        assert_eq!(target(&mut r), d.join("tape-edited.mp4").display().to_string());
+        r.click(separate);
+        assert_eq!(target(&mut r), d.display().to_string(), "the folder of the recording");
+        // a file chosen somewhere else takes the folder with it
+        r.click(join);
+        dialog(&mut r, |dlg| dlg.picked("/videos/holidays.mp4".into()));
+        r.click(separate);
+        assert_eq!(target(&mut r), "/videos");
+        // but not once the user has chosen a folder
+        dialog(&mut r, |dlg| dlg.picked("/clips".into()));
+        r.click(join);
+        assert_eq!(target(&mut r), "/videos/holidays.mp4");
+        r.click(separate);
+        assert_eq!(target(&mut r), "/clips");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_video_with_no_known_folder_is_exported_to_the_temporary_one() {
+        let d = ExportDialog::new(Path::new("tape.mp4"), &EditList::new(10.0), Quality::High, "");
+        assert_eq!(d.dir, crate::capture_view::temp_dir().display().to_string());
+        assert_eq!(Path::new(&d.file).parent(), Some(Path::new(&d.dir)));
     }
 
     #[gpui::test]
