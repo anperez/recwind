@@ -35,10 +35,10 @@ Pick one. All of them need nothing else except where noted.
 
 | Package | For | What you need |
 |---|---|---|
-| **Flatpak** `Recwind-<version>-x86_64.flatpak` | Linux, any distribution | `flatpak install ./Recwind-*.flatpak`. ffmpeg is inside. Not published yet: [build it yourself](#building-the-flatpak). |
+| **Flatpak** `Recwind-<version>-x86_64.flatpak` | Linux, any distribution | `flatpak install ./Recwind-*.flatpak`. ffmpeg is inside. |
 | **Tarball, bundled** `recwind-<version>-linux-x86_64-bundled.tar.gz` | Linux | Nothing: ffmpeg is inside (about 150 MB). |
 | **Tarball** `recwind-<version>-linux-x86_64.tar.gz` | Linux | `ffmpeg` installed (`apt install ffmpeg`, `dnf install ffmpeg`). About 5 MB. |
-| **Disk image** `Recwind-<version>-macos.dmg` | macOS | Not published yet: [build it yourself](#building-the-macos-app). |
+| **Disk image** `Recwind-<version>-macos.dmg` | macOS | `ffmpeg` installed (`brew install ffmpeg`). See [macOS](#macos). |
 | **Zip, bundled** `recwind-<version>-windows-x86_64-bundled.zip` | Windows | Nothing: unzip and run `recwind.exe` (ffmpeg is inside). Experimental, see [Windows](#windows). The latest one is 1.1.0. |
 | **Zip** `recwind-<version>-windows-x86_64.zip` | Windows | `ffmpeg.exe` and `ffprobe.exe` in a folder called `ffmpeg` next to `recwind.exe`, or in your `PATH`. The latest one is 1.1.0. |
 
@@ -76,7 +76,7 @@ install Rust (`rustup`, the MSVC toolchain) and the Visual Studio Build Tools wi
 
 ### Building the macOS app
 
-The pipeline does not build the macOS app (it has no macOS runner), but you can build it on any Mac. You
+The disk image of each release is built by the pipeline, but you can also build it on any Mac. You
 need the Xcode command line tools (`xcode-select --install`), [rustup](https://rustup.rs) and ffmpeg
 (`brew install ffmpeg`, which the app uses to record and export).
 
@@ -112,8 +112,7 @@ not signed with a Developer ID, so the first launch needs right-click > **Open**
 
 ### Building the Flatpak
 
-The pipeline does not publish it yet: it needs a runner whose containers can use user namespaces. On your
-own machine you need `flatpak` and `flatpak-builder` and the Flathub remote:
+The pipeline builds it for each release. To do it on your own machine you need `flatpak` and `flatpak-builder` and the Flathub remote:
 
 ```sh
 flatpak install flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 \
@@ -383,18 +382,16 @@ Pushing a tag like `v1.0.0` runs `.forgejo/workflows/release.yml`, which builds 
 attaches them to a release on Forgejo. The tag must match the version in `Cargo.toml`, and
 [CHANGELOG.md](CHANGELOG.md) must have a section for that version: it becomes the notes of the release.
 
-- **Linux** tarballs (with and without ffmpeg) build on a normal `ubuntu-latest` runner. The architecture is
-  the runner's: if you have x86_64 and ARM runners, label them so each job runs where you want.
-- **Flatpak** needs a runner whose containers can use user namespaces (`flatpak-builder` runs every
-  module inside bubblewrap). The job checks that first and skips itself with a warning if it cannot, so
-  it costs seconds instead of failing after installing the SDK. In that case no Flatpak is attached to the
-  release: [build it by hand](#building-the-flatpak).
-- **macOS** is not part of the tag-triggered release: with no runner labelled `macos` the job would wait
-  forever. `.forgejo/workflows/release-macos.yml` is run by hand (giving the tag) once you have such a
-  runner; until then, [build it on a Mac](#building-the-macos-app). The build links Apple's frameworks, so it
-  cannot be cross-compiled from Linux. To bundle ffmpeg, set the repository variables
-  `FFMPEG_MACOS_ARM64_URL` and `FFMPEG_MACOS_X86_64_URL` to zip files with static `ffmpeg` and `ffprobe`
-  builds that include libx264.
+The same workflow can be run by hand (*Actions > release > Run workflow*) with the tag of an existing release, to
+build its packages again. Each job needs a runner with its label:
+
+- **Linux** tarballs (with and without ffmpeg): `ubuntu-latest`. The architecture is the runner's.
+- **Flatpak**: `flatpak`, a runner that starts privileged containers (`privileged: true` in the `container`
+  section of its configuration), because `flatpak-builder` runs every module inside bubblewrap.
+- **macOS**: `macos`, a Mac that runs the jobs directly (label `macos:host`), with node and the Xcode command line
+  tools. To bundle ffmpeg, set the repository variables `FFMPEG_MACOS_ARM64_URL` and `FFMPEG_MACOS_X86_64_URL` to
+  zip files with static `ffmpeg` and `ffprobe` builds that include libx264.
+- **Windows** is not part of it, see [Windows](#windows).
 - A token with permission to create releases can be stored as the secret `RELEASE_TOKEN`; otherwise the
   job token is used.
 
