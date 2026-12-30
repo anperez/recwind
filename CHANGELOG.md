@@ -2,6 +2,14 @@
 
 The notes of each release are taken from here, so a version needs its section before it is tagged.
 
+## Unreleased
+
+### Fixed
+
+- Linux: no input opened with ffmpeg 9.1 or later, which includes the one in the bundled package
+  (`Error opening input files: Invalid argument`).
+- When the preview or a recording fails, the message says why, and not only `Invalid argument`.
+
 ## 1.2.1 - 2026-12-28
 
 ### New

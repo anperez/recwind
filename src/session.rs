@@ -9,6 +9,7 @@ use crate::capture::{Capture, Frame};
 use crate::detector::{Detector, Signal, Transition};
 use crate::devices::CaptureConfig;
 use crate::events::{Event, StopReason};
+use crate::ffmpeg::explain_failure;
 use crate::i18n::{tr, trf};
 use crate::meta::Tags;
 use crate::recorder::{self, Finalized};
@@ -397,7 +398,7 @@ impl Session {
                     } else {
                         e.log
                     };
-                    let last = message.lines().last().unwrap_or("").to_string();
+                    let last = explain_failure(&message);
                     self.events.push(Event::RecordingError { file: self.final_path.clone(), message: last });
                     self.error = Some(message);
                     StopReason::Error
@@ -406,7 +407,7 @@ impl Session {
                 };
                 self.finalize(reason, None);
             } else if self.state != RecState::Finalizing {
-                let last = e.log.lines().last().unwrap_or("").to_string();
+                let last = explain_failure(&e.log);
                 self.status = trf("Preview stopped: {err}", &[("err", if last.is_empty() { e.code.to_string() } else { last })]);
             }
         }

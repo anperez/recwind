@@ -41,24 +41,7 @@ impl CaptureConfig {
 pub fn input_args(cfg: &CaptureConfig) -> Result<Vec<String>, String> {
     let s = |x: &str| x.to_string();
     if cfg!(target_os = "linux") {
-        Ok(vec![
-            s("-f"),
-            s("v4l2"),
-            s("-standard"),
-            cfg.standard.clone(),
-            s("-channel"),
-            s("0"),
-            s("-thread_queue_size"),
-            s("512"),
-            s("-i"),
-            cfg.video.clone(),
-            s("-f"),
-            s("pulse"),
-            s("-thread_queue_size"),
-            s("512"),
-            s("-i"),
-            cfg.audio.clone(),
-        ])
+        Ok(linux_input_args(cfg, input_queue_args()))
     } else if cfg!(target_os = "macos") {
         let fps = macos_framerate(&cfg.video, &cfg.standard);
         Ok(vec![
@@ -89,6 +72,39 @@ pub fn input_args(cfg: &CaptureConfig) -> Result<Vec<String>, String> {
     } else {
         Err(tr("Capture is not supported on this platform").to_string())
     }
+}
+
+/// `queue` goes before each input (see `input_queue_args`).
+fn linux_input_args(cfg: &CaptureConfig, queue: &[&str]) -> Vec<String> {
+    let mut args = vec!["-f", "v4l2", "-standard", &cfg.standard, "-channel", "0"];
+    args.extend(queue);
+    args.extend(["-i", &cfg.video, "-f", "pulse"]);
+    args.extend(queue);
+    args.extend(["-i", &cfg.audio]);
+    args.into_iter().map(String::from).collect()
+}
+
+/// A longer packet queue for an input, if this ffmpeg accepts one. Up to ffmpeg 6 the default is so short
+/// that a live input can lose data; ffmpeg 9.1 no longer takes the option for inputs, and refuses to start
+/// with it ("Error opening input files: Invalid argument").
+pub fn input_queue_args() -> &'static [&'static str] {
+    static ACCEPTED: OnceLock<bool> = OnceLock::new();
+    let accepted = *ACCEPTED.get_or_init(|| {
+        let Some(ff) = find_ffmpeg() else { return false };
+        let help = crate::ffmpeg::command(ff).args(["-hide_banner", "-h", "long"]).stdin(Stdio::null()).output();
+        help.is_ok_and(|o| accepts_input_queue(&String::from_utf8_lossy(&o.stdout)))
+    });
+    if accepted {
+        &["-thread_queue_size", "512"]
+    } else {
+        &[]
+    }
+}
+
+/// Whether ffmpeg's help describes `-thread_queue_size` as an option for inputs ("... from the demuxer")
+/// and not only for outputs ("... on the muxer").
+fn accepts_input_queue(help: &str) -> bool {
+    help.lines().any(|l| l.trim_start().starts_with("-thread_queue_size") && l.contains("from the demuxer"))
 }
 
 /// The frame rate to ask AVFoundation for. It only accepts a rate the device really offers (a webcam may
@@ -436,16 +452,36 @@ mod tests {
         assert_eq!(a[0].value, "Line In (USB Audio)");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn linux_input_args() {
+    fn linux_inputs_with_and_without_a_queue() {
         let cfg =
             CaptureConfig { video: "/dev/video1".into(), audio: "src".into(), standard: "PAL".into(), ..Default::default() };
-        let a = input_args(&cfg).unwrap().join(" ");
+        assert_eq!(linux_input_args(&cfg, &[]).join(" "), "-f v4l2 -standard PAL -channel 0 -i /dev/video1 -f pulse -i src");
         assert_eq!(
-            a,
+            linux_input_args(&cfg, &["-thread_queue_size", "512"]).join(" "),
             "-f v4l2 -standard PAL -channel 0 -thread_queue_size 512 -i /dev/video1 -f pulse -thread_queue_size 512 -i src"
         );
+    }
+
+    #[test]
+    fn the_queue_option_is_recognised_in_the_help() {
+        // ffmpeg 4.4 to 9.0, and 9.1
+        assert!(accepts_input_queue("-thread_queue_size  set the maximum number of queued packets from the demuxer\n"));
+        assert!(!accepts_input_queue("-thread_queue_size  set the maximum number of queued packets per stream on the muxer\n"));
+        assert!(!accepts_input_queue(""));
+    }
+
+    /// The options put before each input must be ones the installed ffmpeg takes there, whatever its version.
+    #[test]
+    fn the_installed_ffmpeg_accepts_the_queue_args_on_its_inputs() {
+        crate::testutil::need_ffmpeg!();
+        let mut cmd = crate::ffmpeg::command(find_ffmpeg().unwrap());
+        cmd.args(["-hide_banner", "-loglevel", "warning"]);
+        for source in ["testsrc2=size=320x240:rate=25", "anullsrc"] {
+            cmd.args(["-f", "lavfi"]).args(input_queue_args()).args(["-i", source]);
+        }
+        let out = cmd.args(["-t", "0.2", "-f", "null", "-"]).stdin(Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// Smoke test against the real system: listing must not fail, and every entry must be usable.

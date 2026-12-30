@@ -83,6 +83,27 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
     find_tool("ffmpeg")
 }
 
+/// The part of ffmpeg's log that explains a failure, on one line. ffmpeg ends with summaries such as
+/// `Error opening input files: Invalid argument`, which are useless without the line before them.
+pub fn explain_failure(log: &str) -> String {
+    // "[v4l2 @ 0x55d0c8] text" -> "text"
+    let lines: Vec<&str> = log
+        .lines()
+        .map(|l| match l.split_once("] ") {
+            Some((tag, rest)) if tag.starts_with('[') && tag.contains(" @ ") => rest.trim(),
+            _ => l.trim(),
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let summary = |l: &str| {
+        ["Error opening input", "Error opening output", "Error parsing options for", "Conversion failed"]
+            .iter()
+            .any(|s| l.starts_with(s))
+    };
+    let from = lines.iter().rposition(|l| !summary(l)).unwrap_or(0);
+    lines[from..].join(" | ")
+}
+
 pub fn find_ffprobe() -> Option<PathBuf> {
     find_tool("ffprobe")
 }
@@ -223,6 +244,20 @@ mod tests {
         // nothing anywhere
         assert_eq!(find_tool_in("ffprobe", None, Some(&macos), Some(&path_var)), None);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_explanation_is_kept_and_not_only_the_summary() {
+        // what ffmpeg 9.1 printed when it was given an option it no longer takes for inputs
+        let log = "Option thread_queue_size (...) cannot be applied to input url /dev/video1 -- you are trying ...\n\
+                   Error parsing options for input file /dev/video1.\nError opening input files: Invalid argument\n";
+        assert!(explain_failure(log).starts_with("Option thread_queue_size (...) cannot be applied"), "{}", explain_failure(log));
+        assert!(explain_failure(log).ends_with("Invalid argument"));
+        let log = "[video4linux2,v4l2 @ 0xaaaadd4b1cc0] Cannot open video device /dev/video0: No such file or directory\n\
+                   [in#0 @ 0xaaaadd45c510] Error opening input: No such file or directory\nError opening input file /dev/video0.\n";
+        assert!(explain_failure(log).starts_with("Cannot open video device /dev/video0: No such file or directory | "));
+        assert_eq!(explain_failure("Error opening input files: Invalid argument"), "Error opening input files: Invalid argument");
+        assert_eq!(explain_failure(""), "");
     }
 
     #[test]
