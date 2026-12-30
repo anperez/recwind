@@ -2,7 +2,7 @@
 
 The notes of each release are taken from here, so a version needs its section before it is tagged.
 
-## Unreleased
+## 1.2.2 - 2026-12-30
 
 ### Fixed
 

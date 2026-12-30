@@ -27,6 +27,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.2.2" date="2026-12-30">
+      <description>
+        <p>Fixes the capture on Linux with ffmpeg 9.1 or later, where no input opened.</p>
+      </description>
+    </release>
     <release version="1.2.1" date="2026-12-28">
       <description>
         <ul>

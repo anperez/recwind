@@ -1,6 +1,6 @@
 [package]
 name = "recwind"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 description = "Simple analog video capture with a built-in cut editor"
 license = "GPL-3.0-or-later"
